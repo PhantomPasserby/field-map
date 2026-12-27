@@ -4,3 +4,5 @@
 *.gpkg
 *.pdf
 *.geojson
+xcuserdata/
+DerivedData/

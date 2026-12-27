@@ -1,13 +1,13 @@
 // Saves the app itself so it opens with no signal. For each release, raise VERSION and the number in
 // the app-N file names, here, in check() and in index.html.
-const VERSION = 'fieldmap-2';
-const FILES = ['./', 'index.html', 'app-2.css', 'app-2.js', 'maplibre-gl.js', 'maplibre-gl.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const VERSION = 'fieldmap-3';
+const FILES = ['./', 'index.html', 'app-3.css', 'app-3.js', 'maplibre-gl.js', 'maplibre-gl.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(check).then(() => self.skipWaiting())));
 // The web host can briefly serve an old index.html beside new files. If so, give up: the working copy stays and the phone tries again later.
 async function check() {
   for (const f of ['./', 'index.html']) {
     const page = await (await caches.match(f, { cacheName: VERSION })).text();
-    if (!page.includes('app-2.js')) { await caches.delete(VERSION); throw new Error('Mixed versions'); }
+    if (!page.includes('app-3.js')) { await caches.delete(VERSION); throw new Error('Mixed versions'); }
   }
 }
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('fieldmap-') && k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim())));

@@ -11,7 +11,24 @@ const store = {
   set(k, v) { try { localStorage.setItem('fieldmap.' + k, JSON.stringify(v)); } catch {} }
 };
 
-const APP = 2;
+const APP = 3;
+
+/* ---------- the iPhone app ----------
+   The same page runs in Safari and inside the iPhone app. The iPhone app keeps recording while the phone is
+   locked, writes each position to its own log, and hands the log over when this page is awake again. */
+const native = window.webkit?.messageHandlers?.fieldmap || null;
+const ask = (what, data) => native.postMessage({ what, ...data });
+const uid = () => crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+const geo = !native ? navigator.geolocation : {
+  watchPosition(ok, no) { this.ok = ok; this.no = no; ask('watch'); return 1; },
+  clearWatch() { this.ok = this.no = null; ask('unwatch'); }
+};
+if (native) window.fieldmapNative = {
+  fix: f => geo.ok?.({ coords: { longitude: f.lon, latitude: f.lat, accuracy: f.acc }, timestamp: f.t }),
+  fail: code => geo.no?.({ code }),
+  heading: h => { heading = h; drawArrow(); },
+  pull: () => pullLog()
+};
 
 /* ---------- on-phone database ---------- */
 const req = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -36,8 +53,10 @@ function openFinds() {
 async function putFinds(items, gone = []) {
   const t = (await openFinds()).transaction('items', 'readwrite', { durability: 'strict' }), s = t.objectStore('items');
   items.forEach(i => s.put(i)); gone.forEach(i => s.delete(i));
-  await done(t); await loadFinds();
+  await done(t); await loadFinds(); mirror();
 }
+/* The iPhone app also keeps a plain copy of everything in its Files folder. */
+const mirror = () => { if (native) ask('mirror', { text: backupText().text }).catch(() => {}); };
 async function loadFinds() { finds = await req((await openFinds()).transaction('items').objectStore('items').getAll()); live = finds.find(i => i.live) || null; drawFinds(); drawCar(); trip(); }
 const tileKeys = id => IDBKeyRange.bound(id + '/', id + '/\uffff');
 
@@ -194,7 +213,7 @@ function buildLayers(on) {
   }
   const f = el('div', 'foot'), ready = el('p');
   f.append(el('p', '', 'Map: ' + pack.title), el('p', '', 'App version ' + APP), ready);
-  const swReady = 'serviceWorker' in navigator ? Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 20000))]) : Promise.resolve();
+  const swReady = native ? Promise.resolve(true) : 'serviceWorker' in navigator ? Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 20000))]) : Promise.resolve();
   ready.textContent = 'Checking that everything is saved on this phone…';
   swReady.then(r => { ready.textContent = r ? 'Everything is saved on this phone and works offline.' : 'The app itself is not saved for offline use yet. Open it once with signal and check here again.'; });
   for (const c of pack.credits) f.append(el('p', '', c));
@@ -251,16 +270,16 @@ $('bnorth').addEventListener('click', () => map.easeTo({ bearing: 0 }));
 function centre(zoom) { map.easeTo({ center: me.c, zoom: zoom ? Math.max(map.getZoom(), 14.5) : map.getZoom(), duration: 500 }); }
 function say(s, a, b) { $('status').dataset.s = s; $('s1').textContent = a; $('s2').textContent = b; }
 function startGPS() {
-  if (!navigator.geolocation) return say('near', 'This browser has no location', 'Open the app on your phone.');
-  if (watch != null) navigator.geolocation.clearWatch(watch);
+  if (!geo) return say('near', 'This browser has no location', 'Open the app on your phone.');
+  if (watch != null) geo.clearWatch(watch);
   if (!me) say('off', 'Finding you…', 'This can take a minute with no signal. Stand in the open.');
-  watch = navigator.geolocation.watchPosition(fix, fail, { enableHighAccuracy: true, maximumAge: 2000, timeout: 60000 });
+  watch = geo.watchPosition(fix, fail, { enableHighAccuracy: true, maximumAge: 2000, timeout: 60000 });
   setFollow(true);
 }
 function fail(e) {
   if (e.code === 1) {
-    navigator.geolocation.clearWatch(watch); watch = null; setFollow(false); store.set('gps', false);
-    say('near', 'Location is not allowed', 'On iPhone, open Settings, Privacy & Security, Location Services. Turn it on, set Safari Websites to While Using, and turn on Precise Location. Then tap the target button.');
+    geo.clearWatch(watch); watch = null; setFollow(false); store.set('gps', false);
+    say('near', 'Location is not allowed', `On iPhone, open Settings, Privacy & Security, Location Services. Turn it on, set ${native ? 'Field map' : 'Safari Websites'} to While Using, and turn on Precise Location. Then tap the target button.`);
   } else if (!me) say('near', 'No position yet', 'Still trying. Stand in the open with a clear view of the sky.');
 }
 function fix(p) {
@@ -277,7 +296,7 @@ function fix(p) {
   const put = () => map.getSource('me').setData({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } });
   if (map.getSource('me')) put(); else map.once('load', put);
   if (follow) centre(first);
-  drawGo(); report(); record(p); trip();
+  drawGo(); report(); if (native) pullLog(); else if (Date.now() - p.timestamp <= 15000) hear({ c: me.c, acc: accuracy, t: me.t }); trip();
 }
 function report() {
   if (!me) return;
@@ -296,10 +315,11 @@ function report() {
 setInterval(trip, 5000);
 setInterval(() => { if (me && Date.now() - me.t > 45000) report(); }, 5000);
 /* iPhones pause location while the app is in the background, so start it again on return. */
-document.addEventListener('visibilitychange', () => { if (document.hidden) { cut = true; return; } keepAwake(); trip(); if (!document.hidden && watch != null) { const f = follow; startGPS(); setFollow(f); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { cut = !native; return; } if (native) pullLog(); keepAwake(); trip(); if (!document.hidden && watch != null) { const f = follow; startGPS(); setFollow(f); } });
 
 let compassOn = false;
 function askCompass() {
+  if (native) return void ask('compass');
   if (compassOn || typeof DeviceOrientationEvent === 'undefined') return;
   const go = () => {
     if (compassOn) return; compassOn = true;
@@ -348,7 +368,7 @@ function drawMine() {
   const a = el('div', 'acts'), b1 = el('button', 'plain', 'Back up my finds'), b2 = el('button', 'plain', 'Add from a file');
   b1.addEventListener('click', backup); b2.addEventListener('click', () => $('ffile').click());
   if (finds.length) a.append(b1); a.append(b2); d.append(a);
-  if (finds.length) d.append(el('p', 'key', 'Deleting the Field map icon deletes your finds, so back them up first.'));
+  if (finds.length) d.append(el('p', 'key', native ? 'Deleting the app deletes your finds, so back them up first. A copy is also in Files, under On My iPhone, Field map.' : 'Deleting the Field map icon deletes your finds, so back them up first.'));
 }
 let toastT;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').hidden = true; }, 5000); }
@@ -373,19 +393,22 @@ async function resume() {
   await loadFinds();
   if (!live) return;
   steps = await req((await openFinds()).transaction('steps').objectStore('steps').getAll()); steps = steps.filter(s => s.trail === live.id);
-  cut = true; lastSeen = steps.at(-1)?.t ?? live.started; drawTrails(); keepAwake(); startGPS(); trip();
+  cut = !native; lastSeen = steps.at(-1)?.t ?? live.started; drawTrails(); startGPS();
+  if (native) { await ask('record', { on: true, id: live.id }); await pullLog(); return trip(); }
+  keepAwake(); trip();
   toast('Your trail is still recording. Any time the app was closed shows as a gap.');
 }
 async function keepAwake() {
-  if (!live || document.hidden || awake) return;
+  if (native || !live || document.hidden || awake) return;
   try { const w = await navigator.wakeLock.request('screen'); if (!live) return w.release(); awake = w; w.addEventListener('release', () => { if (awake === w) awake = null; trip(); }); } catch { awake = null; }
   trip();
 }
-function record(p) {
-  if (!live) return;
-  const now = Date.now(), last = steps.at(-1), acc = p.coords.accuracy;
-  tooRough = acc > 35; if (tooRough || now - p.timestamp > 15000) return;
-  const c = [+p.coords.longitude.toFixed(6), +p.coords.latitude.toFixed(6)];
+/* Decides whether a position becomes a step of the trail. Returns the step, or nothing. */
+function take({ c, acc, t: now }) {
+  const last = steps.at(-1);
+  if (now < lastSeen) return;
+  tooRough = acc > 35; if (tooRough) return;
+  c = [+c[0].toFixed(6), +c[1].toFixed(6)];
   let gap = false;
   if (last) {
     const dt = (now - last.t) / 1000, d = distBear(last.c, c)[0];
@@ -397,20 +420,36 @@ function record(p) {
   }
   cut = false; lastSeen = now;
   const s = { trail: live.id, c, t: now, gap }; steps.push(s);
-  openFinds().then(db => { const t = db.transaction('steps', 'readwrite'); t.objectStore('steps').add(s); return done(t); }).then(() => { saveBad = false; }, () => { saveBad = true; trip(); });
-  drawTrails();
+  return s;
 }
+async function keep(list) {
+  try { const t = (await openFinds()).transaction('steps', 'readwrite', { durability: 'strict' }); list.forEach(s => t.objectStore('steps').add(s)); await done(t); saveBad = false; } catch { saveBad = true; }
+  trip(); return !saveBad;
+}
+function hear(p) { if (!live) return; const s = take(p); if (s) { keep([s]); drawTrails(); } }
+/* Takes in the iPhone app's log. Positions leave the log only once they are saved here. */
+let pulling = null, unkept = [];
+const pullLog = () => pulling ||= (async () => {
+  try {
+    while (live) {
+      const log = await ask('log'); if (!live || !log.length) break;
+      for (const [t, lon, lat, acc] of log) { if (lon == null) { cut = true; continue; } const s = take({ c: [lon, lat], acc, t }); if (s) unkept.push(s); }
+      if (unkept.length) { if (!await keep(unkept)) break; unkept = []; drawTrails(); }
+      await ask('drop', { count: log.length });
+    }
+  } catch {}
+})().finally(() => { pulling = null; trip(); });
 let lastSeen = 0, saveBad = false;
 const span = ms => { const m = Math.round(ms / 60000); return m < 1 ? Math.round(ms / 1000) + ' seconds' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + m % 60 + ' min'; };
 function trip() {
   const car = finds.find(i => i.type === 'car'), ok = live && watch != null && fresh() && !tooRough && !saveBad;
-  $('trip').hidden = !live && !car; $('rec').hidden = $('recacts').hidden = !live; $('carline').hidden = !car; $('brec').dataset.on = live ? 1 : 0;
+  $('trip').hidden = !live && !car; $('rec').hidden = $('recacts').hidden = !live; $('bpocket').hidden = !!native; $('carline').hidden = !car; $('brec').dataset.on = live ? 1 : 0;
   const where = car && (me ? (([d, b]) => d < 15 ? 'You are at the car' : `Car ${fmtD(d)} ${compass(b)} (${Math.round(b) % 360}°)${fresh() ? '' : ', from your last position'}`)(distBear(me.c, car.geometry.coordinates)) : 'Car saved. Turn on location to see the way.');
   if (car) $('carline').textContent = where;
   if (live) {
     $('rec').dataset.ok = $('pocket').dataset.ok = ok ? 1 : 0;
     const a = ok ? 'Recording your trail' : 'Not recording right now', len = `${fmtD(lenOf(compile().coordinates))}, ${span(Date.now() - live.started)}`;
-    const why = saveBad ? 'The phone would not save the last step. Free up space.' : watch == null ? 'Location is off. Tap the target button.' : !fresh() ? 'No GPS position. Stand in the open.' : tooRough ? 'GPS is too rough here.' : awake ? 'Keep this app open. Locking the phone stops the trail.' : 'The screen may turn itself off, and that stops the trail. Set Auto-Lock to Never while you walk.';
+    const why = saveBad ? 'The phone would not save the last step. Free up space.' : watch == null ? 'Location is off. Tap the target button.' : !fresh() ? 'No GPS position. Stand in the open.' : tooRough ? 'GPS is too rough here.' : native ? 'You can lock the phone. It keeps recording.' : awake ? 'Keep this app open. Locking the phone stops the trail.' : 'The screen may turn itself off, and that stops the trail. Set Auto-Lock to Never while you walk.';
     $('r1').textContent = $('p1').textContent = a; $('r2').textContent = `${len}. ${why}`; $('p2').textContent = len + (where ? '. ' + where : '');
   }
 }
@@ -423,10 +462,11 @@ $('brec').addEventListener('click', () => {
   if (live) return toast('Your trail is recording. Use Stop recording to finish it.');
   if (watch == null) startGPS();
   const l = el('label', 'row'), i = el('input'); i.type = 'checkbox'; i.checked = !finds.some(x => x.type === 'car'); l.append(el('span', 'n', 'The car is here'), i);
-  sheet('Record your trail', ['Keep this app open and the screen on. An iPhone stops sending location to this app when it is locked or you switch to another app. Missing parts show as a gap.', 'Pocket screen turns the display black and ignores touches, so you can put the phone away with it still recording.'], [l, act('btn', 'Start recording', async () => {
+  sheet('Record your trail', native ? ['Recording carries on when you lock the phone or use another app. It stops if you swipe Field map away in the app switcher, or if the battery runs out. Missing parts show as a gap.'] : ['Keep this app open and the screen on. An iPhone stops sending location to this app when it is locked or you switch to another app. Missing parts show as a gap.', 'Pocket screen turns the display black and ignores touches, so you can put the phone away with it still recording.'], [l, act('btn', 'Start recording', async () => {
     const add = []; if (i.checked) { if (!fresh()) return toast('No position yet. Wait for one, then start.'); add.push(carHere()); }
     const now = Date.now(); steps = []; cut = false; lastSeen = now;
-    await putFinds([...add, { id: crypto.randomUUID(), type: 'trail', live: true, started: now, when: localNow(), kind: 'other', name: '', grams: null, depth: null, note: '', acc: null, edited: now, geometry: { type: 'MultiLineString', coordinates: [] } }]);
+    await putFinds([...add, { id: uid(), type: 'trail', live: true, started: now, when: localNow(), kind: 'other', name: '', grams: null, depth: null, note: '', acc: null, edited: now, geometry: { type: 'MultiLineString', coordinates: [] } }]);
+    if (native) await ask('record', { on: true, id: live.id });
     closeSheets(); keepAwake(); setFollow(true); startGPS();
   })]);
 });
@@ -434,13 +474,14 @@ $('bstop').addEventListener('click', async () => {
   const b = $('bstop');
   if (b.textContent === 'Stop recording') { b.textContent = 'Tap again to stop'; clearTimeout(stopT); stopT = setTimeout(() => { b.textContent = 'Stop recording'; }, 4000); return; }
   clearTimeout(stopT); b.textContent = 'Stop recording';
+  if (native) { await pullLog(); if (saveBad) return toast('The trail could not be saved yet. It is still on the phone. Try again.'); }
   const g = compile(), walked = lenOf(g.coordinates), { live: _, ...i } = live;
   const name = 'Trail, ' + nice(i.when), item = { ...i, name, ended: Date.now(), times: steps.map(s => Math.round(s.t / 1000)), edited: Date.now(), geometry: g };
   try {
     const t = (await openFinds()).transaction(['items', 'steps'], 'readwrite', { durability: 'strict' }), s = t.objectStore('items');
     if (steps.length > 1) s.put(item); else s.delete(i.id);
     t.objectStore('steps').clear(); await done(t);
-    const n = steps.length; steps = []; awake?.release(); awake = null; await loadFinds();
+    const n = steps.length; steps = []; if (native) await ask('record', { on: false }); awake?.release(); awake = null; await loadFinds(); mirror();
     toast(n > 1 ? `Trail saved: ${fmtD(walked)}.` : 'You had not moved, so there was no trail to save.');
   } catch { toast('The trail could not be saved yet. It is still on the phone. Try again.'); }
 });
@@ -514,7 +555,7 @@ $('find').addEventListener('submit', async e => {
   if (at === 'me' && !here) return bad('There is no position yet. Turn on location, or use the cross.');
   let c, acc = null;
   if (at === 'me') { c = here.c; acc = Math.round(here.acc); } else if (at === 'aim') c = aimAt().toArray(); else { c = editing.geometry.coordinates; acc = editing.acc ?? null; }
-  const item = { ...editing, id: editing?.id || crypto.randomUUID(), type: 'find', kind, name: $('fname').value.trim(), grams, depth, note: $('fnote').value.trim(), when: $('fwhen').value, acc, edited: Date.now(), geometry: { type: 'Point', coordinates: c.map(v => +v.toFixed(7)) } };
+  const item = { ...editing, id: editing?.id || uid(), type: 'find', kind, name: $('fname').value.trim(), grams, depth, note: $('fnote').value.trim(), when: $('fwhen').value, acc, edited: Date.now(), geometry: { type: 'Point', coordinates: c.map(v => +v.toFixed(7)) } };
   $('fsave').disabled = true;
   try {
     await putFinds([item]); closeSheets();
@@ -525,14 +566,18 @@ $('find').addEventListener('submit', async e => {
 });
 
 /* ---------- backup file (GeoJSON, so QGIS opens it too) ---------- */
-async function backup() {
+function backupText() {
   const all = finds.map(i => i.live ? { ...i, live: undefined, name: 'Trail so far', geometry: compile() } : i).filter(i => i.type !== 'trail' || i.geometry.coordinates.length);
-  const text = JSON.stringify({ type: 'FeatureCollection', features: all.map(({ geometry, ...p }) => ({ type: 'Feature', properties: { ...p, title: p.type === 'find' ? findTitle(p) : p.type === 'car' ? 'Car' : p.name, fieldmap: 1 }, geometry })) });
+  return { all, text: JSON.stringify({ type: 'FeatureCollection', features: all.map(({ geometry, ...p }) => ({ type: 'Feature', properties: { ...p, title: p.type === 'find' ? findTitle(p) : p.type === 'car' ? 'Car' : p.name, fieldmap: 1 }, geometry })) }) };
+}
+async function backup() {
+  const { all, text } = backupText();
   const name = `field-map-finds-${localNow().slice(0, 16).replace('T', '-').replace(':', '')}`;
   const tries = [new File([text], name + '.geojson', { type: 'application/geo+json' }), new File([text], name + '.json', { type: 'application/json' }), new File([text], name + '.txt', { type: 'text/plain' })];
   const file = navigator.canShare && tries.find(f => navigator.canShare({ files: [f] }));
   try {
-    if (file) await navigator.share({ files: [file] });
+    if (native) { if (!await ask('share', { name: name + '.geojson', text })) return; }
+    else if (file) await navigator.share({ files: [file] });
     else { const a = el('a'); a.href = URL.createObjectURL(tries[0]); a.download = tries[0].name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
     store.set('backedUp', Object.fromEntries(all.map(i => [i.id, i.edited]))); drawMine();
   } catch (e) { if (e.name !== 'AbortError') toast('The backup did not go through. Try again.'); }
@@ -574,7 +619,7 @@ $('ffile').addEventListener('change', async e => {
 });
 
 /* ---------- setup ---------- */
-function showSetup(back) { $('setup').hidden = false; $('homescreen').hidden = !isIOS || standalone; $('cancel').hidden = !back; $('err').hidden = true; $('prog').hidden = true; $('pick').hidden = false; }
+function showSetup(back) { $('setup').hidden = false; $('homescreen').hidden = !!native || !isIOS || standalone; $('cancel').hidden = !back; $('err').hidden = true; $('prog').hidden = true; $('pick').hidden = false; }
 $('cancel').addEventListener('click', () => { $('setup').hidden = true; });
 $('file').addEventListener('change', async ev => {
   const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
