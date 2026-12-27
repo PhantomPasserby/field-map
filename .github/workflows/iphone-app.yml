@@ -38,6 +38,11 @@ jobs:
       - name: Keep the screenshots
         if: always()
         run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/result.xcresult" --output-path "$RUNNER_TEMP/shots" || true
+      - name: Put small copies in the log
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/shots" && for f in *.png; do sips -Z 700 -s format jpeg -s formatOptions 45 "$f" --out "$f.jpg" >/dev/null && echo "SHOT $f $(base64 -i "$f.jpg" | tr -d '\n')"; done
+          python3 -c "import json;[print('NAME',a['exportedFileName'],a['suggestedHumanReadableName']) for t in json.load(open('manifest.json')) for a in t['attachments']]" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: '${{ runner.temp }}/shots', if-no-files-found: ignore }
