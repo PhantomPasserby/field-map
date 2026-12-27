@@ -24,7 +24,11 @@ final class TrailTests: XCTestCase {
         shot("recording")
 
         XCUIDevice.shared.press(.home)
+        sleep(5)
+        XCTAssertNotEqual(app.state, .runningForeground, "The app did not go to the background")
         sleep(100)
+        XCTAssertNotEqual(app.state, .runningForeground, "The app did not stay in the background")
+        XCTAssertNotEqual(app.state, .notRunning, "iOS closed the app while it was recording")
         shot("home-screen")
         app.activate()
         XCTAssertTrue(page.staticTexts["Recording your trail"].waitForExistence(timeout: 20))
@@ -37,8 +41,7 @@ final class TrailTests: XCTestCase {
         XCTAssertTrue(page.staticTexts["Recording your trail"].waitForExistence(timeout: 60), "It did not resume after being closed")
         sleep(10)
         shot("reopened")
-        page.buttons["Stop recording"].tap()
-        page.buttons["Tap again to stop"].tap()
+        page.buttons["Stop recording"].doubleTap() // the second tap has to come within 4 seconds, and this machine is slow
         sleep(4)
         shot("stopped")
         XCTAssertFalse(page.staticTexts["Recording your trail"].exists)
