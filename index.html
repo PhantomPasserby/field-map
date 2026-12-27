@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
 <link rel="stylesheet" href="maplibre-gl.css">
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app-2.css">
 </head>
 <body>
 <div id="map"></div>
@@ -36,10 +36,20 @@
 </section>
 
 <main id="ui" hidden>
+  <div id="lbtns">
+    <button id="brec" aria-label="Record my trail"><svg viewBox="0 0 24 24"><path d="M5 20c0-5 7-3 7-8s6-3 6-7"/><circle cx="5" cy="20" r="1.8" fill="currentColor"/><circle cx="18" cy="4.5" r="1.8" fill="currentColor"/></svg><b>Trail</b></button>
+    <button id="bcar" aria-label="My car"><svg viewBox="0 0 24 24"><path d="M3 16v-4l2.5-5h13L21 12v4zM3 12h18"/><circle cx="7" cy="17" r="2" fill="currentColor"/><circle cx="17" cy="17" r="2" fill="currentColor"/></svg><b>Car</b></button>
+  </div>
   <div id="btns">
+    <button id="badd" aria-label="Save a find"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <button id="blayers" aria-label="Layers"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 8 12 13l9.5-5zM4 12.2 12 16.4l8-4.2M4 16l8 4.2L20 16"/></svg></button>
     <button id="bnorth" aria-label="Turn north up" hidden><svg viewBox="0 0 24 24"><path d="M12 3l5 9H7z" fill="currentColor"/><path d="M12 21l5-9H7z"/></svg></button>
     <button id="bloc" aria-label="Show my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg></button>
+  </div>
+  <div id="trip" hidden>
+    <div id="rec" hidden><i></i><p><strong id="r1"></strong><span id="r2"></span></p></div>
+    <p id="carline" hidden></p>
+    <div class="acts" id="recacts" hidden><button class="plain" id="bpocket">Pocket screen</button><button class="plain" id="bstop">Stop recording</button></div>
   </div>
   <div id="status" data-s="off" role="status"><strong id="s1">Location is off</strong><span id="s2">Tap the target button to show where you are.</span></div>
 </main>
@@ -47,7 +57,37 @@
 <section id="sheet" class="sheet" hidden aria-label="Details"><button class="x" data-close aria-label="Close">Close</button><div id="sbody"></div></section>
 <section id="layers" class="sheet" hidden aria-label="Layers"><button class="x" data-close aria-label="Close">Close</button><h2>Layers</h2><div id="lbody"></div></section>
 
+<div id="aim" hidden></div>
+<section id="form" class="sheet" hidden aria-label="Save a find">
+  <button class="x" id="fcancel">Cancel</button>
+  <h2 id="ftitle">Save a find</h2>
+  <form id="find">
+    <fieldset class="seg"><legend>What is it?</legend>
+      <label><input type="radio" name="kind" value="gold" checked><span>Gold</span></label>
+      <label><input type="radio" name="kind" value="other"><span>Something else</span></label>
+    </fieldset>
+    <fieldset class="seg"><legend>Where is it?</legend>
+      <label id="lkeep"><input type="radio" name="at" value="keep"><span>As saved</span></label>
+      <label><input type="radio" name="at" value="me"><span>Where I am</span></label>
+      <label><input type="radio" name="at" value="aim"><span>At the cross</span></label>
+    </fieldset>
+    <p class="note" id="fpos"></p>
+    <div class="two">
+      <label class="f" id="lgrams">Weight, grams<input id="fgrams" inputmode="decimal" autocomplete="off"></label>
+      <label class="f">Depth, cm<input id="fdepth" inputmode="decimal" autocomplete="off"></label>
+    </div>
+    <label class="f">Name (optional)<input id="fname" autocomplete="off" maxlength="80"></label>
+    <label class="f">Notes<textarea id="fnote" rows="2" maxlength="2000"></textarea></label>
+    <label class="f">When<input id="fwhen" type="datetime-local"></label>
+    <p id="ferr" role="alert" hidden></p>
+    <button class="btn" id="fsave">Save</button>
+  </form>
+</section>
+<div id="pocket" hidden><p id="p1"></p><p id="p2"></p><button id="pexit">Hold here for 2 seconds to go back</button></div>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="ffile" hidden>
+
 <script src="maplibre-gl.js"></script>
-<script src="app.js"></script>
+<script src="app-2.js"></script>
 </body>
 </html>
