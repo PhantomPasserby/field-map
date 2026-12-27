@@ -47,8 +47,9 @@ final class TrailTests: XCTestCase {
         XCTAssertTrue(page.staticTexts["Recording your trail"].waitForExistence(timeout: 60), "It did not resume after being closed")
         sleep(10)
         shot("reopened")
-        // Two separate taps within 4 seconds. Tapping the spot skips looking the button up again, which is slow here.
-        let stop = page.buttons["Stop recording"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Two separate taps within 4 seconds. The button's name changes after the first, so tap the spot on the screen.
+        let button = page.buttons["Stop recording"].frame
+        let stop = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: button.midX, dy: button.midY))
         stop.tap()
         stop.tap()
         sleep(4)
