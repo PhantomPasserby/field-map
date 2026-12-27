@@ -11,7 +11,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('fieldmap.' + k, JSON.stringify(v)); } catch {} }
 };
 
-const APP = 4;
+const APP = 5;
 
 /* ---------- the iPhone app ----------
    The same page runs in Safari and inside the iPhone app. The iPhone app keeps recording while the phone is
@@ -103,6 +103,9 @@ function distBear(a, b) {
 const fmtD = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km';
 const compass = b => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(b / 45) % 8];
 const MINE = '#ff2bd6';
+/* The kinds of point you can save. The white ring sets them apart from the research points, which have a black one. */
+const KINDS = { gold: ['Gold', '#ffc400'], track: ['Track', '#2fd14f'], curious: ['Curious', '#8b3dff'], other: ['Other', '#8c8c8c'] };
+const kindOf = i => KINDS[i.kind] ? i.kind : 'other';
 let areas = [];
 function prepAreas(pack) {
   areas = [];
@@ -141,7 +144,7 @@ const names = a => [...new Set(a.map(x => x.title))].slice(0, 3).join(', ');
 async function start(cur) {
   pack = JSON.parse(cur.head);
   prepAreas(pack);
-  toggles = [{ group: 'My finds', name: 'Finds', on: true, layers: ['find', 'find-t'], swatch: { dot: MINE } }, { group: 'My finds', name: 'Trails', on: true, layers: ['trail', 'gap', 'gap-t'], swatch: { line: MINE } }, ...pack.toggles];
+  toggles = [{ group: 'My finds', name: 'Finds', on: true, layers: ['find', 'find-t'], swatch: { dot: KINDS.gold[1] } }, { group: 'My finds', name: 'Trails', on: true, layers: ['trail', 'gap', 'gap-t'], swatch: { line: MINE } }, ...pack.toggles];
   taps = ['finds', ...pack.taps, 'trails'];
   const db = await openDB();
   maplibregl.addProtocol('tile', async p => {
@@ -161,7 +164,7 @@ async function start(cur) {
   layers.push(
     { id: 'gap', type: 'line', source: 'gaps', paint: { 'line-color': '#fff', 'line-width': 2, 'line-dasharray': [1, 4] } },
     { id: 'gap-t', type: 'symbol', source: 'gaps', minzoom: 13, layout: { ...font, 'text-size': 13, 'symbol-placement': 'line-center', 'text-field': 'Gap: not recorded', 'text-allow-overlap': true }, paint: { 'text-color': '#fff', 'text-halo-color': '#000', 'text-halo-width': 1.6 } },
-    { id: 'find', type: 'circle', source: 'finds', paint: { 'circle-color': MINE, 'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 5, 12, 9, 16, 13], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } },
+    { id: 'find', type: 'circle', source: 'finds', paint: { 'circle-color': ['match', ['get', 'kind'], ...Object.entries(KINDS).flatMap(([k, v]) => [k, v[1]]), KINDS.other[1]], 'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 5, 12, 9, 16, 13], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } },
     { id: 'find-t', type: 'symbol', source: 'finds', minzoom: 10, layout: { ...font, 'text-field': ['get', 'title'], 'text-offset': [0, -1.1], 'text-anchor': 'bottom', 'text-max-width': 12 }, paint: { 'text-color': '#fff', 'text-halo-color': '#000', 'text-halo-width': 1.6 } });
   for (const t of toggles) if (!on(t)) for (const l of layers) if (t.layers.includes(l.id)) l.layout = { ...l.layout, visibility: 'none' };
   const firstPt = layers.findIndex(l => l.source === 'pts');
@@ -333,13 +336,13 @@ function drawArrow() { if (arrow && heading != null) { arrow.hidden = false; arr
 const g2 = n => String(+n.toFixed(2)), pad = n => String(n).padStart(2, '0');
 const localNow = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const nice = w => { const d = new Date(w.length === 10 ? w + 'T00:00' : w); return isNaN(d) ? w : d.toLocaleString('en-AU', { day: 'numeric', month: 'long', year: 'numeric', ...(w.length > 10 ? { hour: 'numeric', minute: '2-digit' } : {}) }); };
-const findTitle = i => [i.name, i.grams != null ? g2(i.grams) + ' g' : ''].filter(Boolean).join(', ') || (i.kind === 'gold' ? 'Gold' : 'Saved point');
+const findTitle = i => [i.name, i.grams != null ? g2(i.grams) + ' g' : ''].filter(Boolean).join(', ') || KINDS[kindOf(i)][0];
 function drawFinds() {
   if (!map || !map.getSource('finds')) return;
-  const f = (i, title, rows) => ({ type: 'Feature', geometry: i.geometry, properties: { id: i.id, title, text: JSON.stringify(i.note ? [i.note] : []), rows: JSON.stringify(rows.filter(r => r[1])) } });
+  const f = (i, title, rows) => ({ type: 'Feature', geometry: i.geometry, properties: { id: i.id, kind: kindOf(i), title, text: JSON.stringify(i.note ? [i.note] : []), rows: JSON.stringify(rows.filter(r => r[1])) } });
   const fc = features => ({ type: 'FeatureCollection', features });
   map.getSource('finds').setData(fc(finds.filter(i => i.type === 'find').map(i => f(i, findTitle(i), [
-    ['What', i.kind === 'gold' ? 'Gold find' : 'Saved point'], ['Weight', i.grams != null && g2(i.grams) + ' g'], ['Depth', i.depth != null && g2(i.depth) + ' cm'], ['When', i.when && nice(i.when)],
+    ['What', KINDS[kindOf(i)][0]], ['Weight', i.grams != null && g2(i.grams) + ' g'], ['Depth', i.depth != null && g2(i.depth) + ' cm'], ['When', i.when && nice(i.when)],
     ['Position', `${i.geometry.coordinates[1].toFixed(6)}, ${i.geometry.coordinates[0].toFixed(6)}${i.acc ? `, GPS good to ${fmtD(i.acc)}` : ''}`]]))));
   drawTrails();
   drawMine();
@@ -364,7 +367,8 @@ function drawMine() {
   const d = $('mine'); if (!d) return; d.textContent = '';
   const fs = finds.filter(i => i.type === 'find'), gold = fs.filter(i => i.kind === 'gold'), n = unsaved();
   const w = gold.reduce((a, i) => a + (i.grams || 0), 0);
-  d.append(el('p', 'key', finds.length ? `${gold.length} gold find${gold.length === 1 ? '' : 's'}, ${g2(w)} g in all. ` + (n ? `${n} item${n === 1 ? '' : 's'} not backed up.` : 'All backed up.') : 'Nothing saved yet. Tap the plus button on the map to save a find.'));
+  d.append(el('p', 'key', finds.length ? `${gold.length} gold find${gold.length === 1 ? '' : 's'}, ${g2(w)} g in all. ` + (n ? `${n} item${n === 1 ? '' : 's'} not backed up.` : 'All backed up.') : 'Nothing saved yet. Tap the plus button, or hold a finger on the map, to save a point.'));
+  const k = el('p', 'key'); for (const [id, [t, c]] of Object.entries(KINDS)) { const b = el('b', 'mine'), m = fs.filter(i => kindOf(i) === id).length; b.style.background = c; k.append(b, t + (m ? ` ${m}` : '')); } d.append(k);
   const a = el('div', 'acts'), b1 = el('button', 'plain', 'Export finds and trails'), b2 = el('button', 'plain', 'Add from a file');
   b1.addEventListener('click', backup); b2.addEventListener('click', () => $('ffile').click());
   if (finds.length) a.append(b1); a.append(b2); d.append(a);
@@ -541,16 +545,16 @@ function holdToSave() {
 }
 function openForm(i, spot) {
   closeSheets(); editing = i; here = fresh() ? { ...me } : null;
-  $('ftitle').textContent = i ? 'Edit this find' : 'Save a find'; $('lkeep').hidden = !i; $('ferr').hidden = true;
+  $('ftitle').textContent = i ? 'Edit this point' : 'Save a point'; $('lkeep').hidden = !i; $('ferr').hidden = true;
   $('fgrams').value = i?.grams ?? ''; $('fdepth').value = i?.depth ?? ''; $('fname').value = i?.name ?? ''; $('fnote').value = i?.note ?? '';
   $('fwhen').value = i ? (i.when?.length === 10 ? i.when + 'T00:00' : i.when || '') : localNow();
-  pick('kind', i?.kind ?? 'gold'); pick('at', i ? 'keep' : here && !spot ? 'me' : 'aim');
+  pick('kind', kindOf(i || { kind: store.get('lastKind', 'gold') })); pick('at', i ? 'keep' : here && !spot ? 'me' : 'aim');
   $('form').hidden = false; $('form').scrollTop = 0; formChanged();
   if (spot) { aimAt(); const p = map.project(spot); map.panBy([p.x - innerWidth / 2, p.y - parseFloat($('aim').style.top)], { duration: 0 }); aimNote(); }
 }
 function formChanged() {
   if (picked('at') === 'aim') setFollow(false);
-  $('lgrams').hidden = picked('kind') !== 'gold'; $('aim').hidden = picked('at') !== 'aim'; aimNote();
+  $('fsize').hidden = picked('kind') !== 'gold'; $('aim').hidden = picked('at') !== 'aim'; aimNote();
 }
 function aimNote() {
   if ($('form').hidden) return;
@@ -559,13 +563,14 @@ function aimNote() {
   else if (at === 'me') $('fpos').textContent = here ? `${f(here.c)}. GPS good to ${fmtD(here.acc)}.` : 'No position yet. Turn on location, or use the cross.';
   else $('fpos').textContent = f(editing.geometry.coordinates);
 }
+for (const [k, v] of Object.entries(KINDS)) document.querySelector(`#find input[value=${k}] + span i`).style.background = v[1];
 for (const r of document.querySelectorAll('#find input[type=radio]')) r.addEventListener('change', () => { if (r.value === 'me') here = fresh() ? { ...me } : null; formChanged(); });
 $('fcancel').addEventListener('click', closeSheets);
 const num = s => { s = s.trim().replace(',', '.'); if (!s) return null; const n = Number(s); return n >= 0 && isFinite(n) ? n : NaN; };
 $('find').addEventListener('submit', async e => {
   e.preventDefault();
   const bad = m => { $('ferr').textContent = m; $('ferr').hidden = false; $('ferr').scrollIntoView({ block: 'nearest' }); };
-  const kind = picked('kind'), at = picked('at'), grams = kind === 'gold' ? num($('fgrams').value) : null, depth = num($('fdepth').value);
+  const kind = picked('kind'), at = picked('at'), grams = kind === 'gold' ? num($('fgrams').value) : null, depth = kind === 'gold' ? num($('fdepth').value) : editing && editing.kind !== 'gold' ? editing.depth ?? null : null;
   if (Number.isNaN(grams)) return bad('Enter the weight as a number, such as 0.3.');
   if (Number.isNaN(depth)) return bad('Enter the depth as a number, such as 15.');
   if (at === 'me' && !here) return bad('There is no position yet. Turn on location, or use the cross.');
@@ -574,7 +579,7 @@ $('find').addEventListener('submit', async e => {
   const item = { ...editing, id: editing?.id || uid(), type: 'find', kind, name: $('fname').value.trim(), grams, depth, note: $('fnote').value.trim(), when: $('fwhen').value, acc, edited: Date.now(), geometry: { type: 'Point', coordinates: c.map(v => +v.toFixed(7)) } };
   $('fsave').disabled = true;
   try {
-    await putFinds([item]); closeSheets();
+    await putFinds([item]); if (!editing) store.set('lastKind', kind); closeSheets();
     if ((store.get('toggles', {}).Finds ?? true) === false) $('lbody').querySelector('input').click();
     toast(`Saved on this phone: ${findTitle(item)}.`);
   } catch (x) { bad('It was not saved. ' + (x && x.message || 'Try again.')); }
@@ -613,7 +618,7 @@ function readFinds(text) {
     if (lines && !lines.some(l => l.some(c => distBear(l[0], c)[0] > 5))) continue; // a trail that never left the spot
     const own = p.fieldmap === 1 && p.id, m = /(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*,? (\d{4})/.exec(p.descr || '');
     const when = own ? str(p.when, 30) : m ? `${m[3]}-${pad('JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(m[2]) / 3 + 1)}-${pad(m[1])}` : '';
-    out.push({ id: own ? str(p.id, 80) : 'x' + hash(JSON.stringify(g)), type: lines ? 'trail' : own && p.type === 'car' ? 'car' : 'find', kind: own && p.kind === 'gold' ? 'gold' : 'other', name: str(own ? p.name : p.title || p.name, 80), grams: own ? n0(p.grams) : null, depth: own ? n0(p.depth) : null,
+    out.push({ id: own ? str(p.id, 80) : 'x' + hash(JSON.stringify(g)), type: lines ? 'trail' : own && p.type === 'car' ? 'car' : 'find', kind: own ? kindOf(p) : 'other', name: str(own ? p.name : p.title || p.name, 80), grams: own ? n0(p.grams) : null, depth: own ? n0(p.depth) : null,
       note: str(own ? p.note : p.descr || p.description, 2000), when, acc: own ? n0(p.acc) : null, edited: own && n0(p.edited) || 1, ...(own && Array.isArray(p.times) ? { times: p.times } : {}), geometry: { type: g.type, coordinates: g.coordinates } });
   }
   return out;
