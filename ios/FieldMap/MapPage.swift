@@ -67,16 +67,32 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         case "mirror":
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             do { try Data((d["text"] as? String ?? "").utf8).write(to: docs.appendingPathComponent("My finds.geojson"), options: .atomic) } catch { return (nil, error.localizedDescription) }
-        case "share": return (await share(d["name"] as? String ?? "finds.geojson", d["text"] as? String ?? ""), nil)
+        case "photo":
+            guard let file = photo(d["id"]), let data = Data(base64Encoded: d["data"] as? String ?? "") else { return (nil, "The photo could not be saved.") }
+            do {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+            } catch { return (nil, error.localizedDescription) }
+        case "unphoto":
+            if let file = photo(d["id"]) { try? FileManager.default.removeItem(at: file) }
+        case "share":
+            let photos = (d["photos"] as? [Any] ?? []).compactMap { photo($0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+            return (await share(d["name"] as? String ?? "finds.geojson", d["text"] as? String ?? "", photos), nil)
         default: return (nil, "Unknown message")
         }
         return (true, nil)
     }
 
-    private func share(_ name: String, _ text: String) async -> Bool {
+    /// Where a photo is kept in the app's Files folder. Ids are letters, digits and dashes only.
+    private func photo(_ id: Any?) -> URL? {
+        guard let id = id as? String, id.range(of: "^[A-Za-z0-9-]{8,80}$", options: .regularExpression) != nil else { return nil }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Photos/\(id).jpg")
+    }
+
+    private func share(_ name: String, _ text: String, _ photos: [URL]) async -> Bool {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent((name as NSString).lastPathComponent)
         guard (try? Data(text.utf8).write(to: file, options: .atomic)) != nil, let top = web.window?.rootViewController else { return false }
-        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: [file] + photos, applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = web
         sheet.popoverPresentationController?.sourceRect = CGRect(x: web.bounds.midX, y: web.bounds.maxY - 80, width: 1, height: 1)
         return await withCheckedContinuation { done in

@@ -80,6 +80,7 @@
     </div>
     <label class="f">Name (optional)<input id="fname" autocomplete="off" maxlength="80"></label>
     <label class="f">Notes<textarea id="fnote" rows="2" maxlength="2000"></textarea></label>
+    <div class="f">Photos<div id="fpics" class="thumbs"></div><label class="add">Add a photo<input type="file" id="fphoto" accept="image/*" multiple></label></div>
     <label class="f">When<input id="fwhen" type="datetime-local"></label>
     <p id="ferr" role="alert" hidden></p>
     <div id="fbar"><button class="btn" id="fsave">Save</button></div>
@@ -87,7 +88,8 @@
 </section>
 <div id="pocket" hidden><p id="p1"></p><p id="p2"></p><button id="pexit">Hold here for 2 seconds to go back</button></div>
 <div id="toast" role="status" hidden></div>
-<input type="file" id="ffile" hidden>
+<input type="file" id="ffile" multiple hidden>
+<div id="photo" hidden><img id="photoimg" alt="Photo of the point"><button>Close</button></div>
 
 <script src="maplibre-gl.js"></script>
 <script src="app-5.js"></script>

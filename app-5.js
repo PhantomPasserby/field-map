@@ -55,6 +55,29 @@ async function putFinds(items, gone = []) {
   items.forEach(i => s.put(i)); gone.forEach(i => s.delete(i));
   await done(t); await loadFinds(); mirror();
 }
+/* Photos have their own database. A point holds only the ids of its photos. */
+let pdbp;
+function openPhotos() {
+  return pdbp ||= new Promise((ok, no) => {
+    const r = indexedDB.open('fieldmap-photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos');
+    r.onsuccess = () => ok(r.result); r.onerror = () => { pdbp = null; no(r.error); };
+  });
+}
+const getPhoto = async id => req((await openPhotos()).transaction('photos').objectStore('photos').get(id));
+async function putPhotos(add) { // [id, bytes]
+  if (!add.length) return;
+  const t = (await openPhotos()).transaction('photos', 'readwrite', { durability: 'strict' });
+  for (const [id, buf] of add) t.objectStore('photos').put(buf, id);
+  await done(t);
+  if (native) for (const [id, buf] of add) await ask('photo', { id, data: await b64(buf) });
+}
+async function dropPhotos(ids) {
+  if (!ids.length) return;
+  const t = (await openPhotos()).transaction('photos', 'readwrite'); ids.forEach(id => t.objectStore('photos').delete(id)); await done(t);
+  if (native) for (const id of ids) ask('unphoto', { id }).catch(() => {});
+}
+const b64 = buf => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = () => no(r.error); r.readAsDataURL(new Blob([buf])); });
 /* The iPhone app also keeps a plain copy of everything in its Files folder. */
 const mirror = () => { if (native) ask('mirror', { text: backupText().text }).catch(() => {}); };
 async function loadFinds() { finds = await req((await openFinds()).transaction('items').objectStore('items').getAll()); live = finds.find(i => i.live) || null; drawFinds(); drawCar(); trip(); }
@@ -144,7 +167,7 @@ const names = a => [...new Set(a.map(x => x.title))].slice(0, 3).join(', ');
 async function start(cur) {
   pack = JSON.parse(cur.head);
   prepAreas(pack);
-  toggles = [{ group: 'My finds', name: 'Finds', on: true, layers: ['find', 'find-t'], swatch: { dot: KINDS.gold[1] } }, { group: 'My finds', name: 'Trails', on: true, layers: ['trail', 'gap', 'gap-t'], swatch: { line: MINE } }, ...pack.toggles];
+  toggles = [{ group: 'My finds', name: 'Finds', on: true, layers: ['find', 'find-t', 'find-m', 'tline'], swatch: { dot: KINDS.gold[1] } }, { group: 'My finds', name: 'Trails', on: true, layers: ['trail', 'gap', 'gap-t'], swatch: { line: MINE } }, ...pack.toggles.map(t => ({ ...t, layers: [...t.layers, ...t.layers.map(l => 'mark-' + l)] }))];
   taps = ['finds', ...pack.taps, 'trails'];
   const db = await openDB();
   maplibregl.addProtocol('tile', async p => {
@@ -156,6 +179,7 @@ async function start(cur) {
   for (const [k, d] of Object.entries(pack.sources)) sources[k] = { type: 'geojson', data: d, tolerance: 0.2 };
   const empty = { type: 'FeatureCollection', features: [] };
   sources.finds = { type: 'geojson', data: empty }; sources.trails = { type: 'geojson', data: empty, tolerance: 0.2 }; sources.gaps = { type: 'geojson', data: empty };
+  sources.marks = { type: 'geojson', data: empty }; sources.tlines = { type: 'geojson', data: empty };
   sources.me = { type: 'geojson', data: empty }; sources.go = { type: 'geojson', data: empty };
   const off = store.get('toggles', {});
   const on = t => off[t.name] ?? t.on;
@@ -166,10 +190,15 @@ async function start(cur) {
     { id: 'gap-t', type: 'symbol', source: 'gaps', minzoom: 13, layout: { ...font, 'text-size': 13, 'symbol-placement': 'line-center', 'text-field': 'Gap: not recorded', 'text-allow-overlap': true }, paint: { 'text-color': '#fff', 'text-halo-color': '#000', 'text-halo-width': 1.6 } },
     { id: 'find', type: 'circle', source: 'finds', paint: { 'circle-color': ['match', ['get', 'kind'], ...Object.entries(KINDS).flatMap(([k, v]) => [k, v[1]]), KINDS.other[1]], 'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 5, 12, 9, 16, 13], 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } },
     { id: 'find-t', type: 'symbol', source: 'finds', minzoom: 10, layout: { ...font, 'text-field': ['get', 'title'], 'text-offset': [0, -1.1], 'text-anchor': 'bottom', 'text-max-width': 12 }, paint: { 'text-color': '#fff', 'text-halo-color': '#000', 'text-halo-width': 1.6 } });
+  /* A tick or a cross sits on top of the point it belongs to, and is hidden along with it. */
+  const mark = (id, source, more) => ({ id, type: 'symbol', source, ...more, layout: { 'icon-image': ['concat', 'mark-', ['get', 'mark']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 8, .32, 12, .58, 16, .85], 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+  for (const l of pack.layers) if (l.source === 'pts' && l.type === 'circle') layers.splice(layers.findIndex(x => x.id === 'gap'), 0, mark('mark-' + l.id, 'marks', l.filter ? { filter: l.filter } : {}));
+  layers.push(mark('find-m', 'finds', { filter: ['has', 'mark'] }));
   for (const t of toggles) if (!on(t)) for (const l of layers) if (t.layers.includes(l.id)) l.layout = { ...l.layout, visibility: 'none' };
   const firstPt = layers.findIndex(l => l.source === 'pts');
   layers.splice(firstPt < 0 ? layers.length : firstPt, 0,
     { id: 'trail', type: 'line', source: 'trails', layout: { 'line-join': 'round', 'line-cap': 'round', ...(on(toggles[1]) ? {} : { visibility: 'none' }) }, paint: { 'line-color': MINE, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 14, 3, 17, 5] } },
+    { id: 'tline', type: 'line', source: 'tlines', layout: { 'line-join': 'round', ...(on(toggles[0]) ? {} : { visibility: 'none' }) }, paint: { 'line-color': KINDS.track[1], 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 2, 14, 4], 'line-dasharray': [2, 1.2] } },
     { id: 'acc', type: 'fill', source: 'me', paint: { 'fill-color': '#3d8bff', 'fill-opacity': .22 } },
     { id: 'go', type: 'line', source: 'go', paint: { 'line-color': '#3d8bff', 'line-width': 4, 'line-dasharray': [1.5, 1] } });
   const [w, s, e, n] = pack.bbox, view = store.get('view');
@@ -179,6 +208,7 @@ async function start(cur) {
     ...(view ? { center: view.c, zoom: view.z } : { bounds: [[pack.view[0], pack.view[1]], [pack.view[2], pack.view[3]]], fitBoundsOptions: { padding: { top: 60, left: 30, right: 30, bottom: 130 } } })
   });
   window.fieldmap = map;
+  for (const m of ['good', 'bad']) map.addImage('mark-' + m, markIcon(m), { pixelRatio: 2 });
   map.addControl(new maplibregl.ScaleControl({ maxWidth: 110 }), 'top-left');
   map.on('moveend', () => store.set('view', { c: map.getCenter().toArray(), z: map.getZoom() }));
   map.on('dragstart', () => setFollow(false));
@@ -246,6 +276,7 @@ function tap(e) {
     d.append(el('h2', '', (s === 'live' ? 'Live tenement ' : s === 'pend' ? 'Application ' : s === 'her' ? 'Heritage place ' : s === 'ended' ? 'Ended ' : '') + p.title));
     if (f.geometry.type === 'Point' && !selected) { selected = f.geometry.coordinates; const n = el('span', 'nav'); n.id = 'nav'; d.append(n); }
     for (const t of parse(p.text || '[]')) d.append(el('p', '', t));
+    if (s === 'pts') d.append(markButtons(markOf(f))); if (s === 'finds') d.append(...mineExtras(p.id));
     const dl = el('dl'); for (const [a, b] of parse(p.rows || '[]')) { const r = el('div'); r.append(el('dt', '', a), el('dd', '', b)); dl.append(r); } d.append(dl);
     if (s === 'finds' || s === 'trails') d.append(mineActions(p.id));
     const ls = parse(p.links || '[]').filter(l => /^https:\/\//.test(l[1]));
@@ -339,12 +370,12 @@ const nice = w => { const d = new Date(w.length === 10 ? w + 'T00:00' : w); retu
 const findTitle = i => [i.name, i.grams != null ? g2(i.grams) + ' g' : ''].filter(Boolean).join(', ') || KINDS[kindOf(i)][0];
 function drawFinds() {
   if (!map || !map.getSource('finds')) return;
-  const f = (i, title, rows) => ({ type: 'Feature', geometry: i.geometry, properties: { id: i.id, kind: kindOf(i), title, text: JSON.stringify(i.note ? [i.note] : []), rows: JSON.stringify(rows.filter(r => r[1])) } });
+  const f = (i, title, rows) => ({ type: 'Feature', geometry: i.geometry, properties: { id: i.id, kind: kindOf(i), ...(i.mark && i.kind !== 'gold' ? { mark: i.mark } : {}), title, text: JSON.stringify(i.note ? [i.note] : []), rows: JSON.stringify(rows.filter(r => r[1])) } });
   const fc = features => ({ type: 'FeatureCollection', features });
   map.getSource('finds').setData(fc(finds.filter(i => i.type === 'find').map(i => f(i, findTitle(i), [
     ['What', KINDS[kindOf(i)][0]], ['Weight', i.grams != null && g2(i.grams) + ' g'], ['Depth', i.depth != null && g2(i.depth) + ' cm'], ['When', i.when && nice(i.when)],
     ['Position', `${i.geometry.coordinates[1].toFixed(6)}, ${i.geometry.coordinates[0].toFixed(6)}${i.acc ? `, GPS good to ${fmtD(i.acc)}` : ''}`]]))));
-  drawTrails();
+  drawTrails(); drawMarks(); drawTrackLines();
   drawMine();
 }
 const segs = g => g.type === 'LineString' ? [g.coordinates] : g.coordinates;
@@ -374,16 +405,115 @@ function drawMine() {
   if (finds.length) a.append(b1); a.append(b2); d.append(a);
   if (finds.length) d.append(el('p', 'key', native ? 'Deleting the app deletes your finds, so back them up first. A copy is also in Files, under On My iPhone, Field map.' : 'Deleting the Field map icon deletes your finds, so back them up first.'));
 }
+
+/* ---------- tick or cross ---------- */
+function markIcon(m) {
+  const n = 72, c = Object.assign(document.createElement('canvas'), { width: n, height: n }), g = c.getContext('2d');
+  g.lineCap = g.lineJoin = 'round'; g.beginPath();
+  if (m === 'good') { g.moveTo(16, 38); g.lineTo(30, 53); g.lineTo(57, 19); } else { g.moveTo(18, 18); g.lineTo(54, 54); g.moveTo(54, 18); g.lineTo(18, 54); }
+  for (const [w, s] of [[22, '#000'], [12, '#fff']]) { g.lineWidth = w; g.strokeStyle = s; g.stroke(); }
+  return g.getImageData(0, 0, n, n);
+}
+/* Reported points, and your own track, curious and other points, can be ticked or crossed. No mark means not checked,
+   or still unsure. A mark on a reported point is kept with your own data by the exact spot, so it stays when a newer map
+   file comes in, and can never land on a different point. */
+const spotOf = c => 'mark:' + c[0].toFixed(5) + ',' + c[1].toFixed(5);
+const reported = () => pack.sources.pts?.features || [];
+function markOf(f) {
+  const c = f.geometry.coordinates, g = reported().map(q => q.geometry.coordinates).reduce((a, q) => distBear(q, c)[0] < distBear(a, c)[0] ? q : a), id = spotOf(g); // the drawn position is slightly rounded
+  return finds.find(i => i.id === id) || { id, type: 'mark', kind: 'other', name: f.properties.title, note: '', grams: null, depth: null, when: '', acc: null, geometry: { type: 'Point', coordinates: g.slice(0, 2) } };
+}
+function drawMarks() {
+  const by = new Map(finds.filter(i => i.type === 'mark').map(i => [i.id, i.mark]));
+  map.getSource('marks').setData({ type: 'FeatureCollection', features: reported().filter(f => by.has(spotOf(f.geometry.coordinates))).map(f => ({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, mark: by.get(spotOf(f.geometry.coordinates)) } })) });
+}
+function markButtons(i) {
+  const d = el('div', 'marks'), bs = [['good', '✓ Good'], ['bad', '✗ Not worth it']].map(([m, t]) => {
+    const b = el('button', m, t); b.setAttribute('aria-pressed', i.mark === m);
+    b.addEventListener('click', async () => {
+      const { mark, ...rest } = finds.find(x => x.id === i.id) || i, now = mark === m ? null : m;
+      try {
+        if (!now && rest.type === 'mark') await putFinds([], [rest.id]); else await putFinds([{ ...rest, ...(now ? { mark: now } : {}), edited: Date.now() }]);
+        for (const [x, y] of bs) y.setAttribute('aria-pressed', now === x);
+      } catch { toast('It was not saved. Try again.'); }
+    });
+    return [m, b];
+  });
+  d.append(...bs.map(b => b[1])); return d;
+}
+
+/* ---------- track points joined into a line ---------- */
+const trackPts = () => finds.filter(i => i.type === 'find' && i.kind === 'track' && i.made).sort((a, b) => a.made - b.made);
+const follows = (a, b) => b.made - a.made < 30 * 60e3 && distBear(a.geometry.coordinates, b.geometry.coordinates)[0] < 5000;
+/* The track points dropped one after another around this one. */
+function runOf(i) {
+  const all = trackPts(), k = all.findIndex(x => x.id === i.id); if (k < 0) return [];
+  let a = k, b = k; while (a > 0 && follows(all[a - 1], all[a])) a--; while (b < all.length - 1 && follows(all[b], all[b + 1])) b++;
+  return all.slice(a, b + 1);
+}
+const trackLines = () => [...trackPts().filter(i => i.line).reduce((m, i) => m.set(i.line, [...(m.get(i.line) || []), i]), new Map())].filter(([, v]) => v.length > 1)
+  .map(([id, v]) => ({ type: 'Feature', properties: { id, type: 'line', title: 'Track to follow', fieldmap: 1 }, geometry: { type: 'LineString', coordinates: v.map(i => i.geometry.coordinates) } }));
+const drawTrackLines = () => map.getSource('tlines').setData({ type: 'FeatureCollection', features: trackLines() });
+function lineButton(i) {
+  const run = i.line ? trackPts().filter(x => x.line === i.line) : runOf(i); if (run.length < 2) return null;
+  const b = el('button', 'plain', i.line ? 'Remove the line' : `Join ${run.length} points into a line`);
+  b.addEventListener('click', async () => {
+    const line = i.line ? undefined : uid();
+    try { await putFinds(finds.filter(x => run.some(q => q.id === x.id)).map(({ line: _, ...x }) => ({ ...x, ...(line ? { line } : {}), edited: Date.now() }))); closeSheets(); toast(line ? `Joined ${run.length} track points.` : 'Line removed. The points are still here.'); }
+    catch { toast('It was not saved. Try again.'); }
+  });
+  return b;
+}
+
+/* ---------- photos ---------- */
+/* Makes a photo small enough to keep: at most 1600 pixels, turned the right way up, without the camera's own location data. */
+async function shrink(file) {
+  const u = URL.createObjectURL(file), im = new Image();
+  try {
+    im.src = u; await im.decode();
+    const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight)), c = Object.assign(document.createElement('canvas'), { width: Math.round(im.naturalWidth * k), height: Math.round(im.naturalHeight * k) });
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .82)); c.width = c.height = 0;
+    return await b.arrayBuffer();
+  } finally { URL.revokeObjectURL(u); }
+}
+/* A small picture that opens full screen. With onRemove it is in the form, where a tap on the cross takes it off. */
+function thumb(id, buf, onRemove) {
+  const w = el('span', 'thumb'), b = el('button'); b.type = 'button'; b.setAttribute('aria-label', 'Photo'); w.append(b);
+  Promise.resolve(buf || getPhoto(id)).then(d => {
+    if (!d) { b.disabled = true; b.textContent = 'Photo not on this phone'; return; }
+    const im = el('img'); im.alt = ''; im.src = URL.createObjectURL(new Blob([d], { type: 'image/jpeg' })); im.onload = () => URL.revokeObjectURL(im.src); b.append(im);
+    b.addEventListener('click', () => { const v = $('photoimg'); v.onload = () => URL.revokeObjectURL(v.src); v.src = URL.createObjectURL(new Blob([d], { type: 'image/jpeg' })); $('photo').hidden = false; });
+  }).catch(() => { b.textContent = 'Photo could not be opened'; });
+  if (onRemove) { const x = el('button', 'off', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Remove photo'); x.addEventListener('click', onRemove); w.append(x); }
+  return w;
+}
+$('photo').addEventListener('click', () => { $('photo').hidden = true; });
+let pics = []; // photos in the open form: { id, buf } with buf only for new ones
+function drawPics() { $('fpics').textContent = ''; for (const p of pics) $('fpics').append(thumb(p.id, p.buf, () => { pics = pics.filter(q => q !== p); drawPics(); })); }
+$('fphoto').addEventListener('change', async e => {
+  const fs = [...e.target.files], form = editForm; e.target.value = ''; $('fsave').disabled = true;
+  for (const f of fs) try { const buf = await shrink(f); if (form === editForm) pics.push({ id: uid(), buf }); } catch { toast('That photo could not be read.'); }
+  $('fsave').disabled = false; if (form === editForm) drawPics();
+});
+function mineExtras(id) {
+  const i = finds.find(x => x.id === id); if (!i || i.type !== 'find') return [];
+  const out = i.kind === 'gold' ? [] : [markButtons(i)];
+  if (i.photos?.length) { const w = el('div', 'thumbs'); w.append(...i.photos.map(p => thumb(p))); out.unshift(w); }
+  return out;
+}
+
 let toastT;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').hidden = true; }, 5000); }
 
 function mineActions(id) {
   const a = el('div', 'acts'), i = finds.find(x => x.id === id), del = el('button', 'plain danger', 'Delete');
   if (i && i.live) return a;
-  if (i && i.type === 'find') { const e = el('button', 'plain', 'Edit'); e.addEventListener('click', () => openForm(i)); a.append(e); }
+  if (i && i.type === 'find') { const e = el('button', 'plain', 'Edit'); e.addEventListener('click', () => openForm(finds.find(x => x.id === id))); a.append(e); const j = i.kind === 'track' && lineButton(i); if (j) a.append(j); }
   del.addEventListener('click', async () => {
     if (del.textContent === 'Delete') { del.textContent = 'Tap again to delete for good'; return; }
-    try { await putFinds([], [id]); closeSheets(); toast('Deleted.'); } catch { toast('It could not be deleted. Try again.'); }
+    const gone = finds.find(x => x.id === id)?.photos || [];
+    try { await putFinds([], [id]); closeSheets(); toast('Deleted.'); dropPhotos(gone).catch(() => {}); } catch { toast('It could not be deleted. Try again.'); }
   });
   a.append(del); return a;
 }
@@ -522,7 +652,7 @@ $('bcar').addEventListener('click', () => {
 });
 
 /* ---------- the form ---------- */
-let editing = null, here = null;
+let editing = null, here = null, editForm = 0;
 const picked = n => document.querySelector(`#find input[name=${n}]:checked`)?.value;
 const pick = (n, v) => { document.querySelector(`#find input[name=${n}][value=${v}]`).checked = true; };
 const fresh = () => me && Date.now() - me.t < 45000;
@@ -546,6 +676,7 @@ function holdToSave() {
 function openForm(i, spot) {
   closeSheets(); editing = i; here = fresh() ? { ...me } : null;
   $('ftitle').textContent = i ? 'Edit this point' : 'Save a point'; $('lkeep').hidden = !i; $('ferr').hidden = true;
+  editForm++; pics = (i?.photos || []).map(id => ({ id })); drawPics();
   $('fgrams').value = i?.grams ?? ''; $('fdepth').value = i?.depth ?? ''; $('fname').value = i?.name ?? ''; $('fnote').value = i?.note ?? '';
   $('fwhen').value = i ? (i.when?.length === 10 ? i.when + 'T00:00' : i.when || '') : localNow();
   pick('kind', kindOf(i || { kind: store.get('lastKind', 'gold') })); pick('at', i ? 'keep' : here && !spot ? 'me' : 'aim');
@@ -576,10 +707,14 @@ $('find').addEventListener('submit', async e => {
   if (at === 'me' && !here) return bad('There is no position yet. Turn on location, or use the cross.');
   let c, acc = null;
   if (at === 'me') { c = here.c; acc = Math.round(here.acc); } else if (at === 'aim') c = aimAt().toArray(); else { c = editing.geometry.coordinates; acc = editing.acc ?? null; }
-  const item = { ...editing, id: editing?.id || uid(), type: 'find', kind, name: $('fname').value.trim(), grams, depth, note: $('fnote').value.trim(), when: $('fwhen').value, acc, edited: Date.now(), geometry: { type: 'Point', coordinates: c.map(v => +v.toFixed(7)) } };
+  const photos = pics.map(p => p.id), lost = (editing?.photos || []).filter(p => !photos.includes(p)), made = editing ? editing.made : Date.now();
+  const before = !editing && kind === 'track' ? trackPts().at(-1) : null; // a joined line grows as you drop more points
+  const item = { ...editing, ...(made ? { made } : {}), photos, id: editing?.id || uid(), type: 'find', kind, name: $('fname').value.trim(), grams, depth, note: $('fnote').value.trim(), when: $('fwhen').value, acc, edited: Date.now(), geometry: { type: 'Point', coordinates: c.map(v => +v.toFixed(7)) } };
+  if (kind === 'gold') delete item.mark;
+  if (before?.line && follows(before, item)) item.line = before.line;
   $('fsave').disabled = true;
   try {
-    await putFinds([item]); if (!editing) store.set('lastKind', kind); closeSheets();
+    await putPhotos(pics.filter(p => p.buf).map(p => [p.id, p.buf])); await putFinds([item]); dropPhotos(lost).catch(() => {}); if (!editing) store.set('lastKind', kind); closeSheets();
     if ((store.get('toggles', {}).Finds ?? true) === false) $('lbody').querySelector('input').click();
     toast(`Saved on this phone: ${findTitle(item)}.`);
   } catch (x) { bad('It was not saved. ' + (x && x.message || 'Try again.')); }
@@ -589,16 +724,21 @@ $('find').addEventListener('submit', async e => {
 /* ---------- backup file (GeoJSON, so QGIS opens it too) ---------- */
 function backupText() {
   const all = finds.map(i => i.live ? { ...i, live: undefined, name: 'Trail so far', geometry: compile() } : i).filter(i => i.type !== 'trail' || i.geometry.coordinates.length);
-  return { all, text: JSON.stringify({ type: 'FeatureCollection', features: all.map(({ geometry, ...p }) => ({ type: 'Feature', properties: { ...p, title: p.type === 'find' ? findTitle(p) : p.type === 'car' ? 'Car' : p.name, fieldmap: 1 }, geometry })) }) };
+  return { all, text: JSON.stringify({ type: 'FeatureCollection', features: [...all.map(({ geometry, ...p }) => ({ type: 'Feature', properties: { ...p, ...(p.photos ? { photos: p.photos.map(x => x + '.jpg') } : {}), title: p.type === 'find' ? findTitle(p) : p.type === 'car' ? 'Car' : p.name, fieldmap: 1 }, geometry })), ...trackLines()] }) };
 }
 async function backup() {
   const { all, text } = backupText();
   const name = `field-map-finds-${localNow().slice(0, 16).replace('T', '-').replace(':', '')}`;
   const tries = [new File([text], name + '.geojson', { type: 'application/geo+json' }), new File([text], name + '.json', { type: 'application/json' }), new File([text], name + '.txt', { type: 'text/plain' })];
   const file = navigator.canShare && tries.find(f => navigator.canShare({ files: [f] }));
+  const ids = all.flatMap(i => i.photos || []);
   try {
-    if (native) { if (!await ask('share', { name: name + '.geojson', text })) return; }
-    else if (file) await navigator.share({ files: [file] });
+    if (native) { if (!await ask('share', { name: name + '.geojson', text, photos: ids })) return; }
+    else if (file) {
+      const files = [file]; for (const id of ids) { const d = await getPhoto(id); if (d) files.push(new File([d], id + '.jpg', { type: 'image/jpeg' })); }
+      const all = navigator.canShare({ files }); if (!all) toast('The photos could not be added to this export.');
+      await navigator.share({ files: all ? files : [file] });
+    }
     else { const a = el('a'); a.href = URL.createObjectURL(tries[0]); a.download = tries[0].name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
     store.set('backedUp', Object.fromEntries(all.map(i => [i.id, i.edited]))); drawMine();
   } catch (e) { if (e.name !== 'AbortError') toast('The backup did not go through. Try again.'); }
@@ -616,21 +756,34 @@ function readFinds(text) {
     const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : null;
     if (g.type === 'Point' ? !good(g.coordinates) : !lines || !lines.every(l => l.every(good))) continue;
     if (lines && !lines.some(l => l.some(c => distBear(l[0], c)[0] > 5))) continue; // a trail that never left the spot
-    const own = p.fieldmap === 1 && p.id, m = /(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*,? (\d{4})/.exec(p.descr || '');
+    const own = p.fieldmap === 1 && p.id; if (own && p.type === 'line') continue; // drawn again from its points
+    const m = /(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*,? (\d{4})/.exec(p.descr || '');
     const when = own ? str(p.when, 30) : m ? `${m[3]}-${pad('JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(m[2]) / 3 + 1)}-${pad(m[1])}` : '';
-    out.push({ id: own ? str(p.id, 80) : 'x' + hash(JSON.stringify(g)), type: lines ? 'trail' : own && p.type === 'car' ? 'car' : 'find', kind: own ? kindOf(p) : 'other', name: str(own ? p.name : p.title || p.name, 80), grams: own ? n0(p.grams) : null, depth: own ? n0(p.depth) : null,
-      note: str(own ? p.note : p.descr || p.description, 2000), when, acc: own ? n0(p.acc) : null, edited: own && n0(p.edited) || 1, ...(own && Array.isArray(p.times) ? { times: p.times } : {}), geometry: { type: g.type, coordinates: g.coordinates } });
+    out.push({ id: own ? str(p.id, 80) : 'x' + hash(JSON.stringify(g)), type: lines ? 'trail' : own && p.type === 'car' ? 'car' : own && p.type === 'mark' ? 'mark' : 'find', kind: own ? kindOf(p) : 'other', name: str(own ? p.name : p.title || p.name, 80), grams: own ? n0(p.grams) : null, depth: own ? n0(p.depth) : null,
+      note: str(own ? p.note : p.descr || p.description, 2000), when, acc: own ? n0(p.acc) : null, edited: own && n0(p.edited) || 1, ...(own && Array.isArray(p.times) ? { times: p.times } : {}), ...(own && ['good', 'bad'].includes(p.mark) ? { mark: p.mark } : {}), ...(own && n0(p.made) ? { made: p.made } : {}), ...(own && p.line ? { line: str(p.line, 80) } : {}),
+      ...(own && Array.isArray(p.photos) && p.photos.length ? { photos: p.photos.map(x => str(x, 80).replace(/\.jpg$/, '')) } : {}), geometry: { type: g.type, coordinates: g.coordinates } });
   }
   return out;
 }
+/* Exported photos are named after their id, so they find their own points again. */
+const wanted = async () => { const ids = finds.flatMap(i => i.photos || []); if (!ids.length) return []; const have = new Set(await req((await openPhotos()).transaction('photos').objectStore('photos').getAllKeys())); return ids.filter(id => !have.has(id)); };
+const missing = async () => (await wanted()).length;
+async function addShots(files) {
+  const want = files.length ? await wanted() : [], add = [];
+  for (const f of files) { const id = want.find(w => f.name.includes(w)); if (id && f.size < 20e6) add.push([id, await f.arrayBuffer()]); }
+  await putPhotos(add); return add.length;
+}
 $('ffile').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const all = [...e.target.files], shots = all.filter(f => /\.jpe?g$/i.test(f.name)), f = all.find(f => !shots.includes(f)); e.target.value = ''; if (!all.length) return;
   try {
+    if (!f) { const n = await addShots(shots); return toast(n ? `Added ${n} photo${n > 1 ? 's' : ''}.` : 'Those photos do not belong to any of your points.'); }
     if (f.size > 30e6) throw new Error('That file is too big to be finds or trails.');
     const got = readFinds(await f.text()), old = new Map(finds.map(i => [i.id, i]));
     const add = got.filter(i => !old.get(i.id)?.live && (!old.has(i.id) || old.get(i.id).edited < i.edited));
     if (!got.length) throw new Error('There are no points or trails in that file.');
-    await putFinds(add); closeSheets();
+    await putFinds(add); const shot = await addShots(shots); closeSheets();
+    const miss = await missing(); if (miss) return toast(`${miss} photo${miss > 1 ? 's are' : ' is'} missing. Use Add from a file again and choose the photos too.`);
+    if (!add.length && shot) return toast(`Added ${shot} photo${shot > 1 ? 's' : ''}.`);
     if (!add.length) return toast('Everything in that file is already here.');
     const b = new maplibregl.LngLatBounds(); for (const i of add) for (const c of i.geometry.type === 'Point' ? [i.geometry.coordinates] : i.geometry.coordinates.flat(i.geometry.type === 'MultiLineString' ? 1 : 0)) b.extend([c[0], c[1]]);
     setFollow(false); map.fitBounds(b, { padding: { top: 80, left: 40, right: 80, bottom: 150 }, maxZoom: 16 });
