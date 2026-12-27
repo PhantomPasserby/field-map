@@ -37,6 +37,7 @@ jobs:
           nohup xcrun simctl location "$SIM" start --speed=4 --interval=1 10.0,10.0 10.2,10.0 > "$RUNNER_TEMP/location.log" 2>&1 &
           TEST_RUNNER_FIELDMAP_TEST_MAP="$RUNNER_TEMP/test-map.bin" test/watch.sh 640 xcodebuild test-without-building -project FieldMap.xcodeproj -scheme FieldMap -destination "id=$SIM" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/sim" -resultBundlePath "$RUNNER_TEMP/result.xcresult"
       - name: Check the trail it saved
+        if: success() || failure()
         run: python3 test/check_trail.py "$(xcrun simctl get_app_container "$SIM" com.phantompasserby.fieldmap data)/Documents/My finds.geojson"
       - name: List crashes
         if: always()

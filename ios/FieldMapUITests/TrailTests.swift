@@ -47,7 +47,10 @@ final class TrailTests: XCTestCase {
         XCTAssertTrue(page.staticTexts["Recording your trail"].waitForExistence(timeout: 60), "It did not resume after being closed")
         sleep(10)
         shot("reopened")
-        page.buttons["Stop recording"].doubleTap() // the second tap has to come within 4 seconds, and this machine is slow
+        // Two separate taps within 4 seconds. Tapping the spot skips looking the button up again, which is slow here.
+        let stop = page.buttons["Stop recording"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        stop.tap()
+        stop.tap()
         sleep(4)
         shot("stopped")
         XCTAssertFalse(page.staticTexts["Recording your trail"].exists)
