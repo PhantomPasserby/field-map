@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Field map</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src blob: 'self'; connect-src 'self' blob: data:">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1d1310">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Field map">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="map"></div>
+
+<section id="setup" class="full" hidden>
+  <h1>Field map</h1>
+  <div id="homescreen" hidden>
+    <h2>First, add this to your Home Screen</h2>
+    <p>In Safari, tap Share, then Add to Home Screen. Close this page and open Field map from its new icon. Maps loaded here in Safari don't carry over to the icon.</p>
+  </div>
+  <div id="loadbox">
+    <h2>Load your map file</h2>
+    <p>Choose the map file you saved to this phone. It is copied into the app and stays on the phone. Nothing is uploaded.</p>
+    <label class="btn" id="pick">Choose map file<input type="file" id="file"></label>
+    <div id="prog" hidden><progress id="bar" max="1" value="0"></progress><p id="progt"></p></div>
+    <p id="err" role="alert" hidden></p>
+    <button class="plain" id="cancel" hidden>Back to the map</button>
+  </div>
+</section>
+
+<main id="ui" hidden>
+  <div id="btns">
+    <button id="blayers" aria-label="Layers"><svg viewBox="0 0 24 24"><path d="M12 3 2.5 8 12 13l9.5-5zM4 12.2 12 16.4l8-4.2M4 16l8 4.2L20 16"/></svg></button>
+    <button id="bnorth" aria-label="Turn north up" hidden><svg viewBox="0 0 24 24"><path d="M12 3l5 9H7z" fill="currentColor"/><path d="M12 21l5-9H7z"/></svg></button>
+    <button id="bloc" aria-label="Show my location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg></button>
+  </div>
+  <div id="status" data-s="off" role="status"><strong id="s1">Location is off</strong><span id="s2">Tap the target button to show where you are.</span></div>
+</main>
+
+<section id="sheet" class="sheet" hidden aria-label="Details"><button class="x" data-close aria-label="Close">Close</button><div id="sbody"></div></section>
+<section id="layers" class="sheet" hidden aria-label="Layers"><button class="x" data-close aria-label="Close">Close</button><h2>Layers</h2><div id="lbody"></div></section>
+
+<script src="maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
