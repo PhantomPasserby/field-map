@@ -11,7 +11,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('fieldmap.' + k, JSON.stringify(v)); } catch {} }
 };
 
-const APP = 3;
+const APP = 4;
 
 /* ---------- the iPhone app ----------
    The same page runs in Safari and inside the iPhone app. The iPhone app keeps recording while the phone is
@@ -180,7 +180,7 @@ async function start(cur) {
   map.on('moveend', () => store.set('view', { c: map.getCenter().toArray(), z: map.getZoom() }));
   map.on('dragstart', () => setFollow(false));
   map.on('rotate', () => { $('bnorth').hidden = Math.abs(map.getBearing()) < 1; $('bnorth').firstElementChild.style.transform = `rotate(${-map.getBearing()}deg)`; drawArrow(); });
-  map.on('click', tap); map.on('load', drawFinds); map.on('move', aimNote);
+  map.on('click', tap); map.on('load', drawFinds); map.on('move', aimNote); holdToSave();
   buildLayers(on);
   $('setup').hidden = true; $('ui').hidden = false;
   resume().catch(() => toast('Your saved finds could not be read. Close the app and open it again.'));
@@ -365,7 +365,7 @@ function drawMine() {
   const fs = finds.filter(i => i.type === 'find'), gold = fs.filter(i => i.kind === 'gold'), n = unsaved();
   const w = gold.reduce((a, i) => a + (i.grams || 0), 0);
   d.append(el('p', 'key', finds.length ? `${gold.length} gold find${gold.length === 1 ? '' : 's'}, ${g2(w)} g in all. ` + (n ? `${n} item${n === 1 ? '' : 's'} not backed up.` : 'All backed up.') : 'Nothing saved yet. Tap the plus button on the map to save a find.'));
-  const a = el('div', 'acts'), b1 = el('button', 'plain', 'Back up my finds'), b2 = el('button', 'plain', 'Add from a file');
+  const a = el('div', 'acts'), b1 = el('button', 'plain', 'Export finds and trails'), b2 = el('button', 'plain', 'Add from a file');
   b1.addEventListener('click', backup); b2.addEventListener('click', () => $('ffile').click());
   if (finds.length) a.append(b1); a.append(b2); d.append(a);
   if (finds.length) d.append(el('p', 'key', native ? 'Deleting the app deletes your finds, so back them up first. A copy is also in Files, under On My iPhone, Field map.' : 'Deleting the Field map icon deletes your finds, so back them up first.'));
@@ -524,13 +524,29 @@ const pick = (n, v) => { document.querySelector(`#find input[name=${n}][value=${
 const fresh = () => me && Date.now() - me.t < 45000;
 const aimAt = () => { const y = Math.max(60, (innerHeight - $('form').offsetHeight) / 2); $('aim').style.top = y + 'px'; return map.unproject([innerWidth / 2, y]); };
 $('badd').addEventListener('click', () => openForm(null));
-function openForm(i) {
+/* Holding a finger still on the map opens the same form, with the cross on the spot that was held. */
+function holdToSave() {
+  const box = map.getCanvasContainer(); let timer = null, from = null, held = false;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  const open = (x, y) => { if ($('form').hidden) { const r = box.getBoundingClientRect(); openForm(null, map.unproject([x - r.left, y - r.top])); return true; } };
+  box.addEventListener('touchstart', e => {
+    stop(); if (e.touches.length > 1 || !$('form').hidden || e.target.closest('.maplibregl-marker')) return;
+    from = e.touches[0];
+    timer = setTimeout(() => { timer = null; map.dragPan.disable(); held = true; open(from.clientX, from.clientY); }, 550);
+  }, { passive: true });
+  box.addEventListener('touchmove', e => { const t = e.touches[0]; if (timer && Math.hypot(t.clientX - from.clientX, t.clientY - from.clientY) > 10) stop(); }, { passive: true });
+  /* The lifted finger must not also press whatever part of the form is now under it, or drag the map off the spot. */
+  for (const n of ['touchend', 'touchcancel']) box.addEventListener(n, e => { stop(); if (held) { if (e.cancelable) e.preventDefault(); if (!e.touches.length) { held = false; map.dragPan.enable(); } } }, { passive: false });
+  box.addEventListener('contextmenu', e => { e.preventDefault(); if (!timer && !held && e.pointerType !== 'touch') open(e.clientX, e.clientY); });
+}
+function openForm(i, spot) {
   closeSheets(); editing = i; here = fresh() ? { ...me } : null;
   $('ftitle').textContent = i ? 'Edit this find' : 'Save a find'; $('lkeep').hidden = !i; $('ferr').hidden = true;
   $('fgrams').value = i?.grams ?? ''; $('fdepth').value = i?.depth ?? ''; $('fname').value = i?.name ?? ''; $('fnote').value = i?.note ?? '';
   $('fwhen').value = i ? (i.when?.length === 10 ? i.when + 'T00:00' : i.when || '') : localNow();
-  pick('kind', i?.kind ?? 'gold'); pick('at', i ? 'keep' : here ? 'me' : 'aim');
+  pick('kind', i?.kind ?? 'gold'); pick('at', i ? 'keep' : here && !spot ? 'me' : 'aim');
   $('form').hidden = false; $('form').scrollTop = 0; formChanged();
+  if (spot) { aimAt(); const p = map.project(spot); map.panBy([p.x - innerWidth / 2, p.y - parseFloat($('aim').style.top)], { duration: 0 }); aimNote(); }
 }
 function formChanged() {
   if (picked('at') === 'aim') setFollow(false);
