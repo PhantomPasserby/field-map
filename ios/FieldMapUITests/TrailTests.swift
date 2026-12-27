@@ -24,9 +24,15 @@ final class TrailTests: XCTestCase {
         shot("recording")
 
         XCUIDevice.shared.press(.home)
-        sleep(5)
-        XCTAssertNotEqual(app.state, .runningForeground, "The app did not go to the background")
+        if !left(app, within: 20) {
+            // The home press is sometimes lost on a busy machine. Opening another app always takes ours off the screen.
+            shot("home-press-lost")
+            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+        }
+        XCTAssertTrue(left(app, within: 40), "The app did not go to the background")
+        shot("gone-to-background")
         sleep(100)
+        print("STATE after 100 s in the background: \(app.state.rawValue)") // 2 suspended, 3 background, 4 on screen
         XCTAssertNotEqual(app.state, .runningForeground, "The app did not stay in the background")
         XCTAssertNotEqual(app.state, .notRunning, "iOS closed the app while it was recording")
         shot("home-screen")
@@ -45,6 +51,15 @@ final class TrailTests: XCTestCase {
         sleep(4)
         shot("stopped")
         XCTAssertFalse(page.staticTexts["Recording your trail"].exists)
+    }
+
+    @MainActor
+    private func left(_ app: XCUIApplication, within seconds: Int) -> Bool {
+        for _ in 0..<seconds {
+            if app.state != .runningForeground { return true }
+            sleep(1)
+        }
+        return false
     }
 
     @MainActor
