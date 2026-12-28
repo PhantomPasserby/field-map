@@ -64,6 +64,12 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         case "log": return (recorder.log.first(500), nil)
         case "drop":
             do { try recorder.log.drop(d["count"] as? Int ?? 0) } catch { return (nil, error.localizedDescription) }
+        case "areas":
+            guard let key = d["key"] as? String else { return (nil, "Unknown message") }
+            guard let text = d["text"] as? String else { return (recorder.alerts.has(key), nil) }
+            do { try recorder.alerts.setAreas(key, text) } catch { return (nil, error.localizedDescription) }
+        case "rules": return (recorder.alerts.setRules(d["text"] as? String ?? ""), nil)
+        case "sound": return (recorder.alerts.play("This is how the no-go alert sounds."), nil)
         case "mirror":
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             do { try Data((d["text"] as? String ?? "").utf8).write(to: docs.appendingPathComponent("My finds.geojson"), options: .atomic) } catch { return (nil, error.localizedDescription) }

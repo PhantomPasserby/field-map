@@ -39,6 +39,9 @@ jobs:
       - name: Check the trail it saved
         if: success() || failure()
         run: python3 test/check_trail.py "$(xcrun simctl get_app_container "$SIM" com.phantompasserby.fieldmap data)/Documents/My finds.geojson"
+      - name: Check the no-go alert
+        if: success() || failure()
+        run: python3 test/check_alerts.py "$(xcrun simctl get_app_container "$SIM" com.phantompasserby.fieldmap data)/Documents/alerts-test.log"
       - name: List crashes
         if: always()
         run: ls -lt ~/Library/Logs/DiagnosticReports | head -30 || true

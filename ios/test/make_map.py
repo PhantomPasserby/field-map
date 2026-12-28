@@ -9,10 +9,12 @@ def png(rgb):
 fc = lambda *f: {'type': 'FeatureCollection', 'features': list(f)}
 box = [[[10.05, 9.9], [10.1, 9.9], [10.1, 10.1], [10.05, 10.1], [10.05, 9.9]]]
 live = {'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': box}, 'properties': {'title': 'TEST 1', 'kind': 'live'}}
+# Strips across the walk, about 110 m wide and 110 m apart, so that some are crossed while the phone is locked.
+strips = [{'type': 'Feature', 'geometry': {'type': 'Polygon', 'coordinates': [[[9.99, a], [10.01, a], [10.01, a + .001], [9.99, a + .001], [9.99, a]]]}, 'properties': {'title': f'P99/{i}', 'kind': 'live'}} for i in range(100) for a in [10 + i * .002 + .001]]
 tile = png((120, 60, 30))
 head = {'format': 1, 'title': 'Test map', 'asof': 'today', 'bbox': [9.5, 9.5, 10.5, 10.5], 'view': [9.9, 9.9, 10.1, 10.1],
         'toggles': [{'group': 'Keep out', 'name': 'Live', 'on': True, 'layers': ['live-l'], 'swatch': {'box': '#f00'}}],
         'layers': [{'id': 'sat', 'type': 'raster', 'source': 'sat'}, {'id': 'live-l', 'type': 'line', 'source': 'live', 'paint': {'line-color': '#f00', 'line-width': 3}}],
-        'sources': {'live': fc(live)}, 'keepout': ['live'], 'taps': ['live'], 'tiles': {'7/67/60': [0, len(tile)]}, 'minzoom': 7, 'maxzoom': 7, 'credits': []}
+        'sources': {'live': fc(live, *strips)}, 'keepout': ['live'], 'taps': ['live'], 'tiles': {'7/67/60': [0, len(tile)]}, 'minzoom': 7, 'maxzoom': 7, 'credits': []}
 h = json.dumps(head).encode()
 open(sys.argv[1], 'wb').write(b'FLDMAP1\n' + struct.pack('<I', len(h)) + h + tile)

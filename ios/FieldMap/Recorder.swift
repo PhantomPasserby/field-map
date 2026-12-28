@@ -8,6 +8,7 @@ final class Recorder: NSObject, CLLocationManagerDelegate {
     private var session: CLBackgroundActivitySession?
     private var last: CLLocation?
     let log = TrailLog()
+    let alerts = Alerts()
     private var watching = false
     var onFix: ((CLLocation) -> Void)?
     var onFail: ((Int) -> Void)?
@@ -47,6 +48,7 @@ final class Recorder: NSObject, CLLocationManagerDelegate {
         log.trail = id
         log.clear()
         last = nil
+        if id != nil { alerts.start() }
         update()
     }
 
@@ -80,7 +82,7 @@ final class Recorder: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ m: CLLocationManager, didUpdateLocations all: [CLLocation]) {
         MainActor.assumeIsolated {
             for l in all where l.horizontalAccuracy >= 0 {
-                if recording { note(l) }
+                if recording { note(l); alerts.step(l) }
             }
             if let l = all.last, l.horizontalAccuracy >= 0 { onFix?(l) }
         }

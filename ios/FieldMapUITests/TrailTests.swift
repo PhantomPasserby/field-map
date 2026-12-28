@@ -20,6 +20,8 @@ final class TrailTests: XCTestCase {
         let start = page.buttons["Start recording"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
+        let notify = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if notify.waitForExistence(timeout: 10) { notify.tap() }
         XCTAssertTrue(page.staticTexts["Recording your trail"].waitForExistence(timeout: 20), "It is not recording")
         shot("recording")
 

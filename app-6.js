@@ -11,7 +11,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('fieldmap.' + k, JSON.stringify(v)); } catch {} }
 };
 
-const APP = 5;
+const APP = 6;
 
 /* ---------- the iPhone app ----------
    The same page runs in Safari and inside the iPhone app. The iPhone app keeps recording while the phone is
@@ -80,7 +80,7 @@ async function dropPhotos(ids) {
 const b64 = buf => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = () => no(r.error); r.readAsDataURL(new Blob([buf])); });
 /* The iPhone app also keeps a plain copy of everything in its Files folder. */
 const mirror = () => { if (native) ask('mirror', { text: backupText().text }).catch(() => {}); };
-async function loadFinds() { finds = await req((await openFinds()).transaction('items').objectStore('items').getAll()); live = finds.find(i => i.live) || null; drawFinds(); drawCar(); trip(); }
+async function loadFinds() { finds = await req((await openFinds()).transaction('items').objectStore('items').getAll()); live = finds.find(i => i.live) || null; drawFinds(); drawAllowed(); drawMore(); drawCar(); if (me) report(); arm(); trip(); }
 const tileKeys = id => IDBKeyRange.bound(id + '/', id + '/\uffff');
 
 /* Copies a map file in. The old map stays in use until the new one is complete. */
@@ -94,7 +94,7 @@ async function importPack(file, progress) {
   const last = tiles.at(-1)[1];
   if (file.size < base + last[0] + last[1]) throw new Error('The map file is incomplete. Copy it to this phone again.');
   const db = await openDB(), id = 'm' + Date.now();
-  const old = await req(db.transaction('meta').objectStore('meta').get('current'));
+  const old = await mapList();
   try {
     for (let i = 0; i < tiles.length; i += 300) {
       const part = tiles.slice(i, i + 300), a = part[0][1][0], z = part.at(-1)[1];
@@ -106,14 +106,26 @@ async function importPack(file, progress) {
     }
     delete head.tiles;
     const t = db.transaction('meta', 'readwrite');
-    t.objectStore('meta').put({ id, head: JSON.stringify(head) }, 'current');
+    keepMap(t.objectStore('meta'), { id, head: JSON.stringify(head) }, head, true);
     await done(t);
   } catch (e) {
     try { db.transaction('tiles', 'readwrite').objectStore('tiles').delete(tileKeys(id)); } catch {}
     if (e && e.name === 'QuotaExceededError') throw new Error('This phone is out of space. Free up about 200 MB and try again.');
     throw e;
   }
-  if (old) { const t = db.transaction('tiles', 'readwrite'); t.objectStore('tiles').delete(tileKeys(old.id)); await done(t); }
+  for (const m of old) if (m.bbox.every((v, i) => Math.abs(v - head.bbox[i]) < .02)) await dropMap(m.id); // a newer file for the same area takes the old one's place
+}
+/* Several maps can be on the phone. 'current' is the open one. 'map:' holds each map, and 'info:' just its name and area. */
+function keepMap(s, rec, head, open) { s.put(rec, 'map:' + rec.id); s.put({ id: rec.id, title: head.title, bbox: head.bbox }, 'info:' + rec.id); if (open) s.put(rec, 'current'); }
+const mapList = async () => req((await openDB()).transaction('meta').objectStore('meta').getAll(IDBKeyRange.bound('info:', 'info:\uffff')));
+async function dropMap(id) {
+  const t = (await openDB()).transaction(['meta', 'tiles'], 'readwrite');
+  t.objectStore('meta').delete('map:' + id); t.objectStore('meta').delete('info:' + id); t.objectStore('tiles').delete(tileKeys(id)); await done(t);
+}
+async function openMap(id) {
+  const t = (await openDB()).transaction('meta', 'readwrite'), s = t.objectStore('meta'), rec = await req(s.get('map:' + id));
+  if (!rec) throw new Error('That map is no longer on this phone.');
+  s.put(rec, 'current'); await done(t); store.set('view', null); location.reload();
 }
 
 /* ---------- geometry ---------- */
@@ -125,22 +137,11 @@ function distBear(a, b) {
 }
 const fmtD = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km';
 const compass = b => ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(b / 45) % 8];
-const MINE = '#ff2bd6';
+const MINE = '#ff2bd6', OKAY = '#4dff88';
 /* The kinds of point you can save. The white ring sets them apart from the research points, which have a black one. */
 const KINDS = { gold: ['Gold', '#ffc400'], track: ['Track', '#2fd14f'], curious: ['Curious', '#8b3dff'], other: ['Other', '#8c8c8c'] };
 const kindOf = i => KINDS[i.kind] ? i.kind : 'other';
 let areas = [];
-function prepAreas(pack) {
-  areas = [];
-  for (const s of pack.keepout) for (const f of pack.sources[s].features) {
-    const g = f.geometry, polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-    for (const rings of polys) {
-      let b = [180, 90, -180, -90];
-      for (const c of rings[0]) b = [Math.min(b[0], c[0]), Math.min(b[1], c[1]), Math.max(b[2], c[0]), Math.max(b[3], c[1])];
-      areas.push({ b, rings, kind: f.properties.kind, title: f.properties.title });
-    }
-  }
-}
 /* What is at this spot, and how far is the nearest keep-out line (looked for up to 2 km away)? */
 function ground(lon, lat) {
   const kx = mLon(lat), ky = mLat(lat), px = 2000 / kx, py = 2000 / ky, inside = [];
@@ -155,19 +156,24 @@ function ground(lon, lat) {
       const ex = x1 + t * dx, ey = y1 + t * dy; d2 = Math.min(d2, ex * ex + ey * ey);
     }
     if (hit) inside.push(a);
-    else if (d2 < 4e6 && (!near || d2 < near.d2)) near = { d2, a };
+    else if (d2 < 4e6 && (!near || d2 < near.d2) && !NoGo.okay(a, rules())) near = { d2, a };
   }
   return { inside, near: near && { d: Math.sqrt(near.d2), title: near.a.title, kind: near.a.kind } };
 }
 
 /* ---------- map ---------- */
-let toggles = [], taps = [], pack, map, me = null, follow = false, watch = null, heading = null, selected = null, marker, arrow;
+let toggles = [], taps = [], maps = [], mapId, pack, map, me = null, follow = false, watch = null, heading = null, selected = null, marker, arrow;
 const names = a => [...new Set(a.map(x => x.title))].slice(0, 3).join(', ');
 
 async function start(cur) {
   pack = JSON.parse(cur.head);
-  prepAreas(pack);
-  toggles = [{ group: 'My finds', name: 'Finds', on: true, layers: ['find', 'find-t', 'find-m', 'tline'], swatch: { dot: KINDS.gold[1] } }, { group: 'My finds', name: 'Trails', on: true, layers: ['trail', 'gap', 'gap-t'], swatch: { line: MINE } }, ...pack.toggles.map(t => ({ ...t, layers: [...t.layers, ...t.layers.map(l => 'mark-' + l)] }))];
+  mapId = cur.id; areas = NoGo.areasOf(pack);
+  maps = await mapList();
+  if (!maps.some(m => m.id === cur.id)) { // loaded by an older version, which kept only one map
+    try { const t = (await openDB()).transaction('meta', 'readwrite'); keepMap(t.objectStore('meta'), { id: cur.id, head: cur.head }, pack, false); await done(t); maps = await mapList(); } catch {}
+  }
+  toggles = [{ group: 'My finds', name: 'Finds', on: true, layers: ['find', 'find-t', 'find-m', 'tline'], swatch: { dot: KINDS.gold[1] } }, { group: 'My finds', name: 'Trails', on: true, layers: ['trail', 'gap', 'gap-t'], swatch: { line: MINE } }, ...pack.toggles.map(t => ({ ...t, layers: [...t.layers, ...t.layers.filter(id => pack.layers.some(l => l.id === id && l.source === 'pts' && l.type === 'circle')).map(l => 'mark-' + l)] }))];
+  const keep = toggles.find(t => t.name === 'Live tenements'); if (keep) keep.layers.push('okay-l', 'permit-f', 'permit-l', 'permit-t');
   taps = ['finds', ...pack.taps, 'trails'];
   const db = await openDB();
   maplibregl.addProtocol('tile', async p => {
@@ -180,6 +186,7 @@ async function start(cur) {
   const empty = { type: 'FeatureCollection', features: [] };
   sources.finds = { type: 'geojson', data: empty }; sources.trails = { type: 'geojson', data: empty, tolerance: 0.2 }; sources.gaps = { type: 'geojson', data: empty };
   sources.marks = { type: 'geojson', data: empty }; sources.tlines = { type: 'geojson', data: empty };
+  sources.okay = { type: 'geojson', data: empty }; sources.permits = { type: 'geojson', data: empty };
   sources.me = { type: 'geojson', data: empty }; sources.go = { type: 'geojson', data: empty };
   const off = store.get('toggles', {});
   const on = t => off[t.name] ?? t.on;
@@ -196,7 +203,12 @@ async function start(cur) {
   layers.push(mark('find-m', 'finds', { filter: ['has', 'mark'] }));
   for (const t of toggles) if (!on(t)) for (const l of layers) if (t.layers.includes(l.id)) l.layout = { ...l.layout, visibility: 'none' };
   const firstPt = layers.findIndex(l => l.source === 'pts');
+  const vis = !keep || on(keep) ? {} : { visibility: 'none' };
   layers.splice(firstPt < 0 ? layers.length : firstPt, 0,
+    { id: 'okay-l', type: 'line', source: 'okay', layout: { ...vis }, paint: { 'line-color': OKAY, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 12, 3, 16, 5] } },
+    { id: 'permit-f', type: 'fill', source: 'permits', filter: ['==', ['geometry-type'], 'Polygon'], layout: { ...vis }, paint: { 'fill-color': OKAY, 'fill-opacity': ['case', ['get', 'off'], 0, .22] } },
+    { id: 'permit-l', type: 'line', source: 'permits', layout: { ...vis }, paint: { 'line-color': OKAY, 'line-width': ['case', ['==', ['geometry-type'], 'Polygon'], .8, 4] } },
+    { id: 'permit-t', type: 'symbol', source: 'permits', minzoom: 11, filter: ['==', ['geometry-type'], 'Polygon'], layout: { ...font, ...vis, 'text-field': ['get', 'name'] }, paint: { 'text-color': ['case', ['get', 'off'], '#bbb', '#d2ffdd'], 'text-halo-color': '#000', 'text-halo-width': 1.6 } },
     { id: 'trail', type: 'line', source: 'trails', layout: { 'line-join': 'round', 'line-cap': 'round', ...(on(toggles[1]) ? {} : { visibility: 'none' }) }, paint: { 'line-color': MINE, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1.5, 14, 3, 17, 5] } },
     { id: 'tline', type: 'line', source: 'tlines', layout: { 'line-join': 'round', ...(on(toggles[0]) ? {} : { visibility: 'none' }) }, paint: { 'line-color': KINDS.track[1], 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 2, 14, 4], 'line-dasharray': [2, 1.2] } },
     { id: 'acc', type: 'fill', source: 'me', paint: { 'fill-color': '#3d8bff', 'fill-opacity': .22 } },
@@ -213,7 +225,7 @@ async function start(cur) {
   map.on('moveend', () => store.set('view', { c: map.getCenter().toArray(), z: map.getZoom() }));
   map.on('dragstart', () => setFollow(false));
   map.on('rotate', () => { $('bnorth').hidden = Math.abs(map.getBearing()) < 1; $('bnorth').firstElementChild.style.transform = `rotate(${-map.getBearing()}deg)`; drawArrow(); });
-  map.on('click', tap); map.on('load', drawFinds); map.on('move', aimNote); holdToSave();
+  map.on('click', tap); map.on('load', () => { drawFinds(); drawAllowed(); }); map.on('move', aimNote); holdToSave();
   buildLayers(on);
   $('setup').hidden = true; $('ui').hidden = false;
   resume().catch(() => toast('Your saved finds could not be read. Close the app and open it again.'));
@@ -244,22 +256,49 @@ function buildLayers(on) {
     label();
     if (g === 'My finds') { const d = el('div'); d.id = 'mine'; body.append(d); drawMine(); }
   }
+  const more = el('div'); more.id = 'more'; body.append(more); drawMore();
   const f = el('div', 'foot'), ready = el('p');
-  f.append(el('p', '', 'Map: ' + pack.title), el('p', '', 'App version ' + APP), ready);
+  f.append(el('p', '', 'App version ' + APP), ready);
   const swReady = native ? Promise.resolve(true) : 'serviceWorker' in navigator ? Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 20000))]) : Promise.resolve();
   ready.textContent = 'Checking that everything is saved on this phone…';
   swReady.then(r => { ready.textContent = r ? 'Everything is saved on this phone and works offline.' : 'The app itself is not saved for offline use yet. Open it once with signal and check here again.'; });
   for (const c of pack.credits) f.append(el('p', '', c));
-  const b = el('button', 'plain', 'Load a newer map file'); b.addEventListener('click', () => { closeSheets(); showSetup(true); }); f.append(b); body.append(f);
+  body.append(f);
+}
+/* The part of the Layers sheet below the switches: the walking alert, permits and maps. */
+function drawMore() {
+  const d = $('more'); if (!d) return; d.textContent = '';
+  const group = t => { const h = el('div', 'grp'); h.append(el('h3', '', t)); d.append(h); };
+  const row = (t, note, ...bs) => { const r = el('div', 'row list'), n = el('span', 'n', t); if (note) n.append(el('small', '', note)); r.append(n, ...bs); d.append(r); };
+  const oks = finds.filter(i => i.type === 'okay'), ps = finds.filter(i => i.type === 'permit');
+  if (native) {
+    group('Walking alert');
+    const r = el('label', 'row'), i = el('input'); i.type = 'checkbox'; i.checked = store.get('alert', true); r.append(el('span', 'n', 'Sound an alert in no-go areas'), i); d.append(r);
+    i.addEventListener('change', () => { store.set('alert', i.checked); arm(); });
+    d.append(el('p', 'key', NOTE), act('plain', 'Play the alert', async () => { if (!await ask('sound')) toast('The alert could not be played.'); }));
+  }
+  group('Section 40E permits');
+  for (const p of ps) row(p.lic, permitState(p), act('plain', 'Open', () => permitForm(p)));
+  d.append(act('plain', 'Add a permit', () => permitForm(null)));
+  if (oks.length) { group('Marked okay'); for (const i of oks) row(i.name, '', act('plain', 'Undo', async () => { await putFinds([], [i.id]); })); }
+  group('Maps');
+  for (const m of maps) {
+    if (m.id === mapId) { row(m.title, 'Open now'); continue; }
+    row(m.title, '', act('plain', 'Open', () => openMap(m.id)), act('plain danger', 'Remove', async b => {
+      if (b.textContent === 'Remove') { b.textContent = 'Tap again'; return; }
+      await dropMap(m.id); maps = await mapList(); drawMore(); toast('Map removed. Your finds and trails are still here.');
+    }));
+  }
+  d.append(act('plain', 'Add or update a map', () => { closeSheets(); showSetup(true); }));
 }
 
 /* ---------- details ---------- */
-function closeSheets() { $('form').hidden = $('aim').hidden = true; $('sheet').hidden = $('layers').hidden = true; selected = null; drawGo(); }
+function closeSheets() { if (draft) { draft = null; drawAllowed(); } $('form').hidden = $('aim').hidden = true; $('sheet').hidden = $('layers').hidden = true; selected = null; drawGo(); }
 for (const b of document.querySelectorAll('[data-close]')) b.addEventListener('click', closeSheets);
-$('blayers').addEventListener('click', () => { closeSheets(); drawMine(); $('layers').hidden = false; });
+$('blayers').addEventListener('click', () => { closeSheets(); drawMine(); drawMore(); $('layers').hidden = false; });
 const parse = s => { try { return JSON.parse(s); } catch { return []; } };
 function tap(e) {
-  if (!$('form').hidden) return;
+  if (!$('form').hidden || draft) return;
   const { x, y } = e.point, seen = new Set(), found = [];
   const vis = map.getStyle().layers.filter(l => taps.includes(l.source) && l.type !== 'symbol' && map.getLayoutProperty(l.id, 'visibility') !== 'none');
   for (const s of taps) {
@@ -276,6 +315,7 @@ function tap(e) {
     d.append(el('h2', '', (s === 'live' ? 'Live tenement ' : s === 'pend' ? 'Application ' : s === 'her' ? 'Heritage place ' : s === 'ended' ? 'Ended ' : '') + p.title));
     if (f.geometry.type === 'Point' && !selected) { selected = f.geometry.coordinates; const n = el('span', 'nav'); n.id = 'nav'; d.append(n); }
     for (const t of parse(p.text || '[]')) d.append(el('p', '', t));
+    if (NOGO[s]) d.append(...allowActions(NOGO[s], p.title, e.lngLat.toArray()));
     if (s === 'pts') d.append(markButtons(markOf(f))); if (s === 'finds') d.append(...mineExtras(p.id));
     const dl = el('dl'); for (const [a, b] of parse(p.rows || '[]')) { const r = el('div'); r.append(el('dt', '', a), el('dd', '', b)); dl.append(r); } d.append(dl);
     if (s === 'finds' || s === 'trails') d.append(mineActions(p.id));
@@ -337,14 +377,22 @@ function report() {
   const [lon, lat] = me.c, [w, s, e, n] = pack.bbox, acc = Math.round(me.acc), old = Math.round((Date.now() - me.t) / 1000);
   const tail = `${lat.toFixed(5)}, ${lon.toFixed(5)}. GPS good to ${fmtD(acc)}.`;
   if (old > 45) { marker.getElement().classList.add('stale'); return say('near', 'Lost your position', `Last seen ${old < 120 ? old + ' seconds' : Math.round(old / 60) + ' minutes'} ago at ${lat.toFixed(5)}, ${lon.toFixed(5)}.`); }
-  if (lon < w || lon > e || lat < s || lat > n) return say('near', 'Outside the mapped area', 'This map has no boundaries here. ' + tail);
+  if (lon < w || lon > e || lat < s || lat > n) return say('near', 'Outside the mapped area', (o => o ? `Your map "${o.title}" covers this. Open it from Layers. ` : 'This map has no boundaries here. ')(maps.find(m => m.id !== mapId && lon > m.bbox[0] && lon < m.bbox[2] && lat > m.bbox[1] && lat < m.bbox[3])) + tail);
   if (me.acc > 200) return say('near', 'Position is too rough to check', `Wait for a better fix. ${tail}`);
-  const g = ground(lon, lat), h = g.inside.filter(a => a.kind === 'heritage'), l = g.inside.filter(a => a.kind === 'live');
-  if (h.length) return say('heritage', 'Heritage place: do not detect or dig', `${names(h)}${l.length ? ', and live tenement ' + names(l) : ''}. ${tail}`);
-  if (l.length) return say('live', 'On live tenement ' + names(l), tail);
-  const nr = g.near, what = nr && (nr.kind === 'live' ? 'live tenement ' : 'heritage place ') + nr.title;
+  const R = rules(), t = Date.now(), all = ground(lon, lat), h = all.inside.filter(a => a.kind === 'heritage'), no = NoGo.nogo(areas, R, lon, lat, t);
+  const l = no.filter(a => a.kind === 'live'), land = no.filter(a => a.kind !== 'live'), also = no.length ? `, and ${[l.length && 'live tenement ' + names(l), land.length && names(land)].filter(Boolean).join(', ')}` : '';
+  if (h.length) return say('heritage', 'Heritage place: do not detect or dig', `${names(h)}${also}. ${tail}`);
+  if (l.length) return say('live', 'On live tenement ' + names(l), `${land.length ? `Also ${names(land)}. ` : ''}${tail}`);
+  if (land.length) return say('heritage', land.some(a => a.kind === 'alt') ? 'Aboriginal land: ask before you go in' : 'In a park or reserve', `${names(land)}. ${tail}`);
+  const mine = all.inside.map(a => ({ a, p: NoGo.permit(a, R, lon, lat, t) })), p = mine.find(x => x.p)?.p, nr = all.near, what = nr && KINDNAME[nr.kind] + nr.title;
+  const line = p ? Math.min(...NoGo.outline(p).map(([a, b]) => { // blocks run square to the map, so the nearest point is easy to find
+    return NoGo.metres([lon, lat], [Math.max(Math.min(a[0], b[0]), Math.min(Math.max(a[0], b[0]), lon)), Math.max(Math.min(a[1], b[1]), Math.min(Math.max(a[1], b[1]), lat))]); })) : Infinity;
+  if (line < me.acc + 25) return say('near', `Too close to call: permit edge is ${fmtD(line)} away`, `On ${p.lic}. ${tail}`);
   if (nr && nr.d < me.acc + 25) return say('near', `Too close to call: line is ${fmtD(nr.d)} away`, `Next to ${what}. ${tail}`);
-  say('clear', 'No live tenement here', `As of ${pack.asof}. ${nr ? `Nearest line is ${fmtD(nr.d)} away, ${what}. ` : 'No keep-out line within 2 km. '}${tail}`);
+  const next = nr ? `Nearest line is ${fmtD(nr.d)} away, ${what}. ` : 'No other keep-out line within 2 km. ';
+  if (p) return say('clear', `On ${p.lic}, inside your 40E permit`, `${permitState(p)}. ${next}${tail}`);
+  if (mine.length) return say('clear', 'In an area you marked okay', `${names(all.inside)}. ${next}${tail}`);
+  say('clear', 'No live tenement here', `As of ${pack.asof.replace(/\. Parks[^.]* not part of this check|, and parks are not part of this check/, '')}. ${LAND.filter(k => !pack.sources[k]).length ? 'Parks or Aboriginal land are missing from this map. ' : ''}${next}${tail}`);
 }
 setInterval(trip, 5000);
 setInterval(() => { if (me && Date.now() - me.t > 45000) report(); }, 5000);
@@ -404,6 +452,89 @@ function drawMine() {
   b1.addEventListener('click', backup); b2.addEventListener('click', () => $('ffile').click());
   if (finds.length) a.append(b1); a.append(b2); d.append(a);
   if (finds.length) d.append(el('p', 'key', native ? 'Deleting the app deletes your finds, so back them up first. A copy is also in Files, under On My iPhone, Field map.' : 'Deleting the Field map icon deletes your finds, so back them up first.'));
+}
+
+/* ---------- ground you are allowed on ----------
+   Tenements, parks or Aboriginal land you have marked okay, and Section 40E permits. Both are kept with your finds, so
+   they are in the export and stay when the map changes. */
+const NOTE = "While a trail records, it sounds when you walk into a live tenement, a park or Aboriginal land you haven't marked okay. It doesn't sound for heritage places, private land, or while driving. No alert doesn't mean you're allowed to be there.";
+const NOGO = { live: 'live', park: 'park', alt: 'alt' }, LAND = ['park', 'alt'], KINDNAME = { live: 'live tenement ', heritage: 'heritage place ', park: '', alt: '' };
+const rules = () => ({ on: store.get('alert', true), ok: finds.filter(i => i.type === 'okay').map(i => i.key), permits: finds.filter(i => i.type === 'permit') });
+const blank = { kind: 'other', note: '', grams: null, depth: null, when: '', acc: null };
+/* Hands the areas and rules to the iPhone app, which watches them while the page is asleep. */
+let armed = null, arming = Promise.resolve();
+const arm = () => arming = arming.then(async () => {
+  if (!native || !pack) return;
+  try {
+    const key = mapId + '/' + APP;
+    if (!await ask('areas', { key })) await ask('areas', { key, text: JSON.stringify({ areas, bbox: pack.bbox }) });
+    armed = await ask('rules', { text: JSON.stringify(rules()) }) === areas.length;
+  } catch { armed = false; }
+  trip();
+});
+const dstr = t => new Date(t).toLocaleDateString('en-AU', { day: 'numeric', month: 'long', year: 'numeric' });
+function permitState(p) { const { from, to } = NoGo.dates(p), t = Date.now(), last = dstr(to - 432e5); return t >= to ? `Ended. Its last day was ${last}` : t < from ? `Not started. Runs from ${dstr(from)} to the end of ${last}` : `Runs until the end of ${last}`; }
+let draft = null; // the permit in the open form
+function drawAllowed() {
+  if (!map || !map.getSource('okay')) return;
+  const ok = new Set(rules().ok), fs = [];
+  map.getSource('okay').setData({ type: 'FeatureCollection', features: areas.filter(a => ok.has(NoGo.key(a))).map(a => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: a.rings } })) });
+  for (const p of draft ? [draft] : rules().permits.filter(p => Date.now() < NoGo.dates(p).to)) {
+    for (const [n, l] of p.blocks) { const off = p.off.includes(n + l); if (!off || draft) fs.push({ type: 'Feature', properties: { name: `${n} ${l}`, off }, geometry: { type: 'Polygon', coordinates: [NoGo.ring(p.plan, n, l)] } }); }
+    fs.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: NoGo.outline(p) } });
+  }
+  map.getSource('permits').setData({ type: 'FeatureCollection', features: fs });
+}
+function allowActions(kind, title, c) {
+  const key = kind + ' ' + title, id = 'ok:' + key, d = el('div', 'marks'), out = [d], is = () => finds.some(i => i.id === id);
+  const b = act('good', '', async () => { if (is()) await putFinds([], [id]); else await putFinds([{ ...blank, id, type: 'okay', key, name: title, edited: Date.now(), geometry: { type: 'Point', coordinates: c.map(v => +v.toFixed(6)) } }]); label(); });
+  const label = () => { b.textContent = is() ? '✓ Marked okay' : 'Mark as okay'; b.setAttribute('aria-pressed', is()); }; label(); d.append(b);
+  if (kind === 'live' && title[0] === 'E') {
+    const p = finds.find(i => i.type === 'permit' && i.lic === title && Date.now() < NoGo.dates(i).to);
+    const q = act('', p ? '40E permit' : 'Add a 40E permit', () => permitForm(p || null, title)); d.append(q);
+    if (p) out.push(el('p', '', 'Your 40E permit: ' + permitState(p) + '.'));
+  }
+  return out;
+}
+function permitForm(p, lic) {
+  const f = (label, type, value, more = {}) => { const l = el('label', 'f', label), i = el(type === 'area' ? 'textarea' : 'input'); if (type !== 'area') i.type = type; Object.assign(i, { value: value || '', autocomplete: 'off', ...more }); l.append(i); return [l, i]; };
+  const mid = map.getCenter(), plans = Object.entries(NoGo.PLANS), near = plans.find(([, o]) => mid.lng >= o[0] && mid.lng < o[0] + 6 && mid.lat <= o[1] && mid.lat > o[1] - 4)?.[0] || 'Kalgoorlie';
+  const [l1, lin] = f('Exploration licence, such as E15/1234', 'text', p?.lic || lic, { autocapitalize: 'characters', maxLength: 20 });
+  const l2 = el('label', 'f', 'Million plan'), plan = el('select'); for (const [n] of plans) plan.append(el('option', '', n)); plan.value = p?.plan || near; l2.append(plan);
+  const lines = p ? [...p.blocks.reduce((m, [n, l]) => m.set(n, (m.get(n) || '') + l), new Map())].map(x => x.join(' ')).join('\n') : '';
+  const [l3, bl] = f('Primary block, then its block letters. One primary block to a line', 'area', lines, { rows: 2, placeholder: '1234 abc', maxLength: 400, autocapitalize: 'none', spellcheck: false });
+  const [l4, iss] = f('Date of the permit', 'date', p?.issued), [l5, end] = f('Expires on', 'date', p?.ends), [l6, hrd] = f("Date the licence holder's statement came, if it has", 'date', p?.heard);
+  const chips = el('div', 'chips'), help = el('p', 'note'), when = el('p', 'note'), err = el('p', 'bad'); err.setAttribute('role', 'alert'); err.hidden = true;
+  const off = new Set(p?.off || []), norm = v => { const m = /^\s*e\s*(?:l\s*)?(\d{2})\s*\/\s*(\d+)\s*$/i.exec(v); return m ? `E${m[1]}/${+m[2]}` : null; };
+  let shown = '';
+  const read = () => ({ ...blank, ...(p || {}), id: p?.id || uid(), type: 'permit', lic: norm(lin.value), name: `40E permit, ${norm(lin.value)}`, plan: plan.value, blocks: NoGo.readBlocks(bl.value), off: [...off], issued: iss.value, ends: end.value, heard: hrd.value || null });
+  function show(fit) {
+    const q = read(); chips.textContent = ''; draft = { ...q, blocks: q.blocks || [] }; drawAllowed();
+    help.textContent = q.blocks ? "Compare these with the shaded area on your permit's map. Only the area on that map counts. Tap a block to leave it out." : bl.value.trim() ? 'Those blocks could not be read. Write them like 1234 abc.' : '';
+    for (const [n, l] of q.blocks || []) { const k = n + l, b = el('button', '', `${n} ${l}`); b.type = 'button'; b.setAttribute('aria-pressed', !off.has(k)); b.addEventListener('click', () => { off.has(k) ? off.delete(k) : off.add(k); show(); }); chips.append(b); }
+    const d = NoGo.dates(q); when.textContent = d.from < d.to ? `The alert stays quiet inside these blocks from ${dstr(d.from)} until the end of ${dstr(d.to - 432e5)}. ${q.heard ? '' : 'Prospecting can start 21 days after the permit date, or once the statement comes. '}` : '';
+    const sig = q.plan + JSON.stringify(q.blocks); if (fit && q.blocks && sig !== shown) { shown = sig; const b = new maplibregl.LngLatBounds(); for (const [n, l] of q.blocks) for (const c of NoGo.ring(q.plan, n, l)) b.extend(c); setFollow(false); map.fitBounds(b, { padding: { top: 60, left: 30, right: 30, bottom: Math.min(innerHeight * .62, 560) + 10 }, duration: 0, maxZoom: 14 }); }
+  }
+  const no = m => { err.textContent = m; err.hidden = false; err.scrollIntoView({ block: 'nearest' }); };
+  const save = act('btn', 'Save', async () => {
+    const q = read(), d = NoGo.dates(q), used = q.blocks && NoGo.blocksOn(q);
+    if (!q.lic) return no('Enter the licence like E15/1234.');
+    if (!q.blocks) return no('Enter the blocks like 1234 abc.');
+    if (!used.length) return no('Every block is left out. Turn on at least one.');
+    if (!(NoGo.day(q.ends) > NoGo.day(q.issued))) return no('Enter the permit date and a later expiry date.');
+    if (NoGo.day(q.ends) - NoGo.day(q.issued) > 100 * 864e5) return no('A 40E permit lasts three months. Check the dates.');
+    if (q.heard && !(NoGo.day(q.heard) >= NoGo.day(q.issued) && NoGo.day(q.heard) < NoGo.day(q.ends))) return no("The statement's date should be between the permit date and the expiry date.");
+    const on = areas.filter(a => a.kind === 'live' && a.title === q.lic), hit = ([n, l]) => { const c = NoGo.ring(q.plan, n, l); for (let i = 1; i < 10; i++) for (let j = 1; j < 10; j++) if (NoGo.at(on, c[0][0] + (c[1][0] - c[0][0]) * i / 10, c[0][1] + (c[2][1] - c[0][1]) * j / 10).length) return true; };
+    if (on.length && !used.some(hit)) return no(`None of these blocks is on ${q.lic}. Check the plan and the block numbers.`);
+    q.off = q.off.filter(k => q.blocks.some(([n, l]) => n + l === k)); q.edited = Date.now();
+    q.geometry = { type: 'MultiPolygon', coordinates: used.map(([n, l]) => [NoGo.ring(q.plan, n, l)]) };
+    await putFinds([q]); closeSheets(); toast(on.length ? `Saved. ${permitState(q)}.` : `Saved, but ${q.lic} is not a live tenement on this map.`);
+  });
+  const acts = [l1, l2, l3, help, chips, l4, l5, l6, when, err, save];
+  if (p) { const del = act('plain danger', 'Delete', async b => { if (b.textContent === 'Delete') { b.textContent = 'Tap again to delete for good'; return; } await putFinds([], [p.id]); closeSheets(); toast('Deleted.'); }); acts.push(del); }
+  sheet(p ? '40E permit' : 'Add a 40E permit', ["This quiets the alert only for that licence, inside these blocks, on these dates. Other tenements inside the blocks still sound."], acts);
+  for (const i of [plan, bl, lin, iss, end, hrd]) i.addEventListener('change', () => { err.hidden = true; show(true); });
+  show(true);
 }
 
 /* ---------- tick or cross ---------- */
@@ -546,7 +677,7 @@ function take({ c, acc, t: now }) {
   let gap = false;
   if (last) {
     const dt = (now - last.t) / 1000, d = distBear(last.c, c)[0];
-    const away = cut && (now - lastSeen) / 1000 > 15;
+    const away = cut && ((now - lastSeen) / 1000 > 15 || d > 40); // closed only briefly, but already somewhere else
     if (!away && d < Math.max(5, acc * .5)) { cut = false; lastSeen = now; return; }
     gap = away || ((now - lastSeen) / 1000 > 20 && d > 40) || (last.gap && d > 40); // the first position after a gap can be an old one
     if (!gap && d / Math.max(dt, 1) > 60) return; // a jump no car could make
@@ -583,7 +714,7 @@ function trip() {
   if (live) {
     $('rec').dataset.ok = $('pocket').dataset.ok = ok ? 1 : 0;
     const a = ok ? 'Recording your trail' : 'Not recording right now', len = `${fmtD(lenOf(compile().coordinates))}, ${span(Date.now() - live.started)}`;
-    const why = saveBad ? 'The phone would not save the last step. Free up space.' : watch == null ? 'Location is off. Tap the target button.' : !fresh() ? 'No GPS position. Stand in the open.' : tooRough ? 'GPS is too rough here.' : native ? 'You can lock the phone. It keeps recording.' : awake ? 'Keep this app open. Locking the phone stops the trail.' : 'The screen may turn itself off, and that stops the trail. Set Auto-Lock to Never while you walk.';
+    const why = saveBad ? 'The phone would not save the last step. Free up space.' : watch == null ? 'Location is off. Tap the target button.' : !fresh() ? 'No GPS position. Stand in the open.' : tooRough ? 'GPS is too rough here.' : native ? 'You can lock the phone. ' + (!store.get('alert', true) ? 'The no-go alert is off.' : armed === false ? 'The no-go alert is NOT working. Close the app and open it again.' : 'An alert sounds in no-go areas.') : awake ? 'Keep this app open. Locking the phone stops the trail.' : 'The screen may turn itself off, and that stops the trail. Set Auto-Lock to Never while you walk.';
     $('r1').textContent = $('p1').textContent = a; $('r2').textContent = `${len}. ${why}`; $('p2').textContent = len + (where ? '. ' + where : '');
   }
 }
@@ -596,7 +727,7 @@ $('brec').addEventListener('click', () => {
   if (live) return toast('Your trail is recording. Use Stop recording to finish it.');
   if (watch == null) startGPS();
   const l = el('label', 'row'), i = el('input'); i.type = 'checkbox'; i.checked = !finds.some(x => x.type === 'car'); l.append(el('span', 'n', 'The car is here'), i);
-  sheet('Record your trail', native ? ['Recording carries on when you lock the phone or use another app. It stops if you swipe Field map away in the app switcher, or if the battery runs out. Missing parts show as a gap.'] : ['Keep this app open and the screen on. An iPhone stops sending location to this app when it is locked or you switch to another app. Missing parts show as a gap.', 'Pocket screen turns the display black and ignores touches, so you can put the phone away with it still recording.'], [l, act('btn', 'Start recording', async () => {
+  sheet('Record your trail', native ? ['Recording carries on when you lock the phone or use another app. It stops if you swipe Field map away in the app switcher, or if the battery runs out. Missing parts show as a gap.', ...(store.get('alert', true) ? ['An alert sounds in no-go areas. Turn the volume up. You can try it in Layers, under Walking alert.'] : ['The no-go alert is off. Turn it on in Layers, under Walking alert.'])] : ['Keep this app open and the screen on. An iPhone stops sending location to this app when it is locked or you switch to another app. Missing parts show as a gap.', 'Pocket screen turns the display black and ignores touches, so you can put the phone away with it still recording.'], [l, act('btn', 'Start recording', async () => {
     const add = []; if (i.checked) { if (!fresh()) return toast('No position yet. Wait for one, then start.'); add.push(carHere()); }
     const now = Date.now(); steps = []; cut = false; lastSeen = now;
     await putFinds([...add, { id: uid(), type: 'trail', live: true, started: now, when: localNow(), kind: 'other', name: '', grams: null, depth: null, note: '', acc: null, edited: now, geometry: { type: 'MultiLineString', coordinates: [] } }]);
@@ -662,7 +793,7 @@ $('badd').addEventListener('click', () => openForm(null));
 function holdToSave() {
   const box = map.getCanvasContainer(); let timer = null, from = null, held = false;
   const stop = () => { clearTimeout(timer); timer = null; };
-  const open = (x, y) => { if ($('form').hidden) { const r = box.getBoundingClientRect(); openForm(null, map.unproject([x - r.left, y - r.top])); return true; } };
+  const open = (x, y) => { if ($('form').hidden && !draft) { const r = box.getBoundingClientRect(); openForm(null, map.unproject([x - r.left, y - r.top])); return true; } };
   box.addEventListener('touchstart', e => {
     stop(); if (e.touches.length > 1 || !$('form').hidden || e.target.closest('.maplibregl-marker')) return;
     from = e.touches[0];
@@ -745,6 +876,13 @@ async function backup() {
 }
 /* Reads this app's backups, and trails or points saved as GeoJSON by other map apps. */
 const hash = s => { let a = 5381, b = 52711; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+const readOkay = (p, g, good) => /^(live|park|alt) .{1,120}$/.test(p.key) && g.type === 'Point' && good(g.coordinates) ? { ...blank, id: 'ok:' + p.key, type: 'okay', key: p.key, name: p.key.replace(/^\S+ /, ''), edited: +p.edited || 1, geometry: { type: 'Point', coordinates: g.coordinates } } : null;
+function readPermit(p) {
+  const list = Array.isArray(p.blocks) ? p.blocks.map(b => NoGo.readBlocks([].concat(b).join(' '))?.[0]) : [], off = Array.isArray(p.off) ? p.off.map(String) : [];
+  const q = { ...blank, id: String(p.id).slice(0, 80), type: 'permit', lic: String(p.lic), name: `40E permit, ${p.lic}`, plan: p.plan, blocks: list, off, issued: p.issued, ends: p.ends, heard: p.heard || null, edited: +p.edited || 1 }, d = NoGo.dates(q);
+  if (!/^E\d\d\/\d+$/.test(q.lic) || !Object.hasOwn(NoGo.PLANS, q.plan) || !list.length || list.includes(undefined) || !(d.to - NoGo.day(q.issued) > 0 && d.to - NoGo.day(q.issued) <= 100 * 864e5) || !(d.from > 0) || !NoGo.blocksOn(q).length) return null;
+  return { ...q, geometry: { type: 'MultiPolygon', coordinates: NoGo.blocksOn(q).map(([n, l]) => [NoGo.ring(q.plan, n, l)]) } };
+}
 function readFinds(text) {
   let d; try { d = JSON.parse(text); } catch { throw new Error("That isn't a GeoJSON file."); }
   const fs = d && d.type === 'FeatureCollection' ? d.features : d && d.type === 'Feature' ? [d] : null;
@@ -753,6 +891,7 @@ function readFinds(text) {
   const str = (v, n) => v == null ? '' : String(v).slice(0, n), n0 = v => typeof v === 'number' && isFinite(v) ? v : null;
   for (const f of fs) {
     const g = f.geometry, p = f.properties || {}; if (!g) continue;
+    if (p.fieldmap === 1 && p.id && (p.type === 'permit' || p.type === 'okay')) { const i = p.type === 'permit' ? readPermit(p) : readOkay(p, g, good); if (i) out.push(i); continue; }
     const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : null;
     if (g.type === 'Point' ? !good(g.coordinates) : !lines || !lines.every(l => l.every(good))) continue;
     if (lines && !lines.some(l => l.some(c => distBear(l[0], c)[0] > 5))) continue; // a trail that never left the spot
@@ -785,9 +924,10 @@ $('ffile').addEventListener('change', async e => {
     const miss = await missing(); if (miss) return toast(`${miss} photo${miss > 1 ? 's are' : ' is'} missing. Use Add from a file again and choose the photos too.`);
     if (!add.length && shot) return toast(`Added ${shot} photo${shot > 1 ? 's' : ''}.`);
     if (!add.length) return toast('Everything in that file is already here.');
-    const b = new maplibregl.LngLatBounds(); for (const i of add) for (const c of i.geometry.type === 'Point' ? [i.geometry.coordinates] : i.geometry.coordinates.flat(i.geometry.type === 'MultiLineString' ? 1 : 0)) b.extend([c[0], c[1]]);
+    const seen = add.filter(i => ['find', 'car', 'trail'].includes(i.type)); if (!seen.length) return toast('Added your marks and permits.');
+    const b = new maplibregl.LngLatBounds(); for (const i of seen) for (const c of i.geometry.type === 'Point' ? [i.geometry.coordinates] : i.geometry.coordinates.flat(i.geometry.type === 'MultiLineString' ? 1 : 0)) b.extend([c[0], c[1]]);
     setFollow(false); map.fitBounds(b, { padding: { top: 80, left: 40, right: 80, bottom: 150 }, maxZoom: 16 });
-    const p = add.filter(i => i.type !== 'trail').length, t = add.length - p;
+    const p = seen.filter(i => i.type !== 'trail').length, t = seen.length - p;
     toast('Added ' + [p && `${p} point${p > 1 ? 's' : ''}`, t && `${t} trail${t > 1 ? 's' : ''}`].filter(Boolean).join(' and ') + '.');
   } catch (x) { toast(x.message || 'That file could not be read.'); }
 });
