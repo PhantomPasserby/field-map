@@ -44,7 +44,10 @@ final class Recorder: NSObject, CLLocationManagerDelegate {
     }
 
     func record(_ id: String?) {
-        if id != nil && log.trail == id { return update() }
+        if id != nil && log.trail == id {
+            alerts.allow()
+            return update()
+        }
         log.trail = id
         log.clear()
         last = nil

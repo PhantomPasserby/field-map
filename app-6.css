@@ -20,7 +20,7 @@ button:focus-visible,label:focus-within{outline:3px solid var(--blue);outline-of
 #status[data-s=live]{background:var(--red);color:#fff}
 #status[data-s=heritage]{background:var(--org)}
 #status[data-s=near]{background:var(--sun)}
-.sheet{position:fixed;left:0;right:0;bottom:0;z-index:5;max-height:62vh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:var(--paper);border-radius:18px 18px 0 0;box-shadow:0 -2px 16px rgba(0,0,0,.4);padding:0 16px calc(20px + env(safe-area-inset-bottom));user-select:text}
+.sheet{position:fixed;left:0;right:0;bottom:var(--keys,0px);z-index:5;max-height:min(62vh,calc(100vh - var(--keys,0px) - 70px));overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:var(--paper);border-radius:18px 18px 0 0;box-shadow:0 -2px 16px rgba(0,0,0,.4);padding:0 16px calc(20px + env(safe-area-inset-bottom));user-select:text}
 .sheet h2{margin:0;padding:16px 80px 8px 0;font-size:22px;line-height:1.2}
 .x{position:sticky;top:0;float:right;z-index:2;height:56px;padding:0 0 0 20px;border:0;background:var(--paper);color:var(--blue);font-weight:600}
 .item+.item{border-top:6px solid var(--line);margin:16px -16px 0;padding:0 16px}

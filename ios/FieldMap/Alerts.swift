@@ -70,6 +70,11 @@ final class Alerts: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate
 
     func start() {
         _ = watcher?.invokeMethod("reset", withArguments: [])
+        allow()
+    }
+
+    /// Asks once for permission to show the alert on the locked screen too. The sound does not need it.
+    func allow() {
         if on { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
     }
 

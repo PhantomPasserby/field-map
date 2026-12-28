@@ -634,6 +634,11 @@ function mineExtras(id) {
   return out;
 }
 
+/* Keeps the forms above the iPhone's keyboard, so Save is not covered. */
+const vv = window.visualViewport;
+const overKeys = () => { const k = Math.max(0, innerHeight - vv.height - vv.offsetTop); document.documentElement.style.setProperty('--keys', (k > 80 ? k : 0) + 'px'); };
+if (vv) for (const e of ['resize', 'scroll']) vv.addEventListener(e, overKeys);
+
 let toastT;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { $('toast').hidden = true; }, 5000); }
 
@@ -899,7 +904,7 @@ function readFinds(text) {
     const m = /(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*,? (\d{4})/.exec(p.descr || '');
     const when = own ? str(p.when, 30) : m ? `${m[3]}-${pad('JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(m[2]) / 3 + 1)}-${pad(m[1])}` : '';
     out.push({ id: own ? str(p.id, 80) : 'x' + hash(JSON.stringify(g)), type: lines ? 'trail' : own && p.type === 'car' ? 'car' : own && p.type === 'mark' ? 'mark' : 'find', kind: own ? kindOf(p) : 'other', name: str(own ? p.name : p.title || p.name, 80), grams: own ? n0(p.grams) : null, depth: own ? n0(p.depth) : null,
-      note: str(own ? p.note : p.descr || p.description, 2000), when, acc: own ? n0(p.acc) : null, edited: own && n0(p.edited) || 1, ...(own && Array.isArray(p.times) ? { times: p.times } : {}), ...(own && ['good', 'bad'].includes(p.mark) ? { mark: p.mark } : {}), ...(own && n0(p.made) ? { made: p.made } : {}), ...(own && p.line ? { line: str(p.line, 80) } : {}),
+      note: str(own ? p.note : p.descr || p.description, 2000), when, acc: own ? n0(p.acc) : null, edited: own && n0(p.edited) || 1, ...(own && Array.isArray(p.times) ? { times: p.times } : {}), ...(own && lines && n0(p.started) ? { started: p.started } : {}), ...(own && lines && n0(p.ended) ? { ended: p.ended } : {}), ...(own && ['good', 'bad'].includes(p.mark) ? { mark: p.mark } : {}), ...(own && n0(p.made) ? { made: p.made } : {}), ...(own && p.line ? { line: str(p.line, 80) } : {}),
       ...(own && Array.isArray(p.photos) && p.photos.length ? { photos: p.photos.map(x => str(x, 80).replace(/\.jpg$/, '')) } : {}), geometry: { type: g.type, coordinates: g.coordinates } });
   }
   return out;
