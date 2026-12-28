@@ -75,7 +75,7 @@ var NoGo = (() => {
 
   /* ---------- the alert ---------- */
   const spell = t => t.replace('/', ', ');
-  const words = a => a.kind === 'live' ? `a live tenement, ${spell(a.title)}` : a.title;
+  const words = a => a.kind === 'live' ? `in a live tenement, ${spell(a.title)}` : `${a.kind === 'alt' ? 'on' : 'in'} ${a.title}`;
   /* Feed it every position while a trail records. It answers with what to say, or nothing. */
   function watcher() {
     let areas = [], bbox = null, rules = { on: false, ok: [], permits: [] }, last = null, state = new Map(), edge = null;
@@ -104,8 +104,8 @@ var NoGo = (() => {
           if (!s.said || (s.said < 3 && t - s.at > 60e3)) { s.said++; s.at = t; now.push(s); }
         }
         if (!now.length) return null;
-        const first = now.some(s => s.said === 1), list = now.map(s => s.a).slice(0, 2);
-        return { title: first ? 'You have walked into a no-go area' : 'You are still in a no-go area', body: list.map(a => (a.kind === 'live' ? 'Live tenement ' : '') + a.title).join(', '), say: `${first ? 'Stop. You are in' : 'You are still in'} ${list.map(words).join(', and ')}.` };
+        const list = now.map(s => s.a).slice(0, 2), live = list.some(a => a.kind === 'live');
+        return { title: live ? 'You are in a live tenement' : list[0].kind === 'alt' ? 'You are on Aboriginal land' : 'You are in a park or reserve', body: list.map(a => a.title).join(', '), say: `You are ${list.map(words).join(', and ')}.` };
       }
     };
   }

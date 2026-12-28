@@ -10,5 +10,5 @@ for _, _, played, lat, say in rows:
     a = 10 + int(strip[1]) * .002 + .001
     assert a - .0001 < float(lat) < a + .0011, 'Wrong place'
     assert played == 'true', 'It made no sound'
-said = [r[4] for r in rows if r[4].startswith('Stop')]
-print('Alerts are good:', len(rows), 'in all,', len(back), 'in the background,', len(said), 'crossings')
+said = {r[4] for r in rows}
+print('Alerts are good:', len(rows), 'in all,', len(back), 'in the background,', len(said), 'strips')
