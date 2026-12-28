@@ -636,7 +636,10 @@ function mineExtras(id) {
 
 /* Keeps the forms above the iPhone's keyboard, so Save is not covered. */
 const vv = window.visualViewport;
-const overKeys = () => { const k = Math.max(0, innerHeight - vv.height - vv.offsetTop); document.documentElement.style.setProperty('--keys', (k > 80 ? k : 0) + 'px'); };
+const overKeys = () => {
+  const r = document.documentElement, k = r.clientHeight - vv.height - vv.offsetTop, up = r.clientHeight - vv.height > 80; // innerHeight shrinks along with the keyboard, clientHeight doesn't
+  r.style.setProperty('--keys', (up && k > 0 ? k : 0) + 'px'); r.style.setProperty('--room', up ? vv.height + 'px' : '100vh');
+};
 if (vv) for (const e of ['resize', 'scroll']) vv.addEventListener(e, overKeys);
 
 let toastT;
@@ -664,7 +667,7 @@ async function resume() {
   if (!live) return;
   steps = await req((await openFinds()).transaction('steps').objectStore('steps').getAll()); steps = steps.filter(s => s.trail === live.id);
   cut = !native; lastSeen = steps.at(-1)?.t ?? live.started; drawTrails(); startGPS();
-  if (native) { await ask('record', { on: true, id: live.id }); await pullLog(); return trip(); }
+  if (native) { await ask('record', { on: true, id: live.id }); arming.then(() => live && ask('record', { on: true, id: live.id })).catch(() => {}); await pullLog(); return trip(); } // the second time, the app has the alert's rules and can ask to show it
   keepAwake(); trip();
   toast('Your trail is still recording. Any time the app was closed shows as a gap.');
 }
