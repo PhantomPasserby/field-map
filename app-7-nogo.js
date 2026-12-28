@@ -69,13 +69,13 @@ var NoGo = (() => {
   const key = a => a.kind + ' ' + a.title;
   const okay = (a, rules) => rules.ok.includes(key(a));
   const permit = (a, rules, lon, lat, t) => a.kind === 'live' ? rules.permits.find(p => p.lic === a.title && covers(p, lon, lat, t)) : null;
-  /* The alert is for tenements, parks and Aboriginal land. */
-  const ALERT = ['live', 'park', 'alt'];
+  /* The alert is for tenements, heritage places, parks and Aboriginal land. */
+  const ALERT = ['live', 'heritage', 'park', 'alt'];
   const nogo = (areas, rules, lon, lat, t) => at(areas, lon, lat).filter(a => ALERT.includes(a.kind) && !okay(a, rules) && !permit(a, rules, lon, lat, t));
 
   /* ---------- the alert ---------- */
   const spell = t => t.replace('/', ', ');
-  const words = a => a.kind === 'live' ? `in a live tenement, ${spell(a.title)}` : `${a.kind === 'alt' ? 'on' : 'in'} ${a.title}`;
+  const words = a => a.kind === 'live' ? `in a live tenement, ${spell(a.title)}` : a.kind === 'heritage' ? 'in a heritage place' : `${a.kind === 'alt' ? 'on' : 'in'} ${a.title}`;
   /* Feed it every position while a trail records. It answers with what to say, or nothing. */
   function watcher() {
     let areas = [], bbox = null, rules = { on: false, ok: [], permits: [] }, last = null, state = new Map(), edge = null;
@@ -104,8 +104,8 @@ var NoGo = (() => {
           if (!s.said || (s.said < 3 && t - s.at > 60e3)) { s.said++; s.at = t; now.push(s); }
         }
         if (!now.length) return null;
-        const list = now.map(s => s.a).slice(0, 2), live = list.some(a => a.kind === 'live');
-        return { title: live ? 'You are in a live tenement' : list[0].kind === 'alt' ? 'You are on Aboriginal land' : 'You are in a park or reserve', body: list.map(a => a.title).join(', '), say: `You are ${list.map(words).join(', and ')}.` };
+        const list = now.map(s => s.a).sort((a, b) => ALERT.indexOf(a.kind) - ALERT.indexOf(b.kind)), live = list[0].kind === 'live', said = [...new Set(list.map(words))].slice(0, 3);
+        return { title: live ? 'You are in a live tenement' : list[0].kind === 'heritage' ? 'You are in a heritage place' : list[0].kind === 'alt' ? 'You are on Aboriginal land' : 'You are in a park or reserve', body: list.slice(0, 4).map(a => a.title).join(', '), say: `You are ${said.join(', and ')}.` };
       }
     };
   }

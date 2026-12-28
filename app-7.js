@@ -11,7 +11,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('fieldmap.' + k, JSON.stringify(v)); } catch {} }
 };
 
-const APP = 6;
+const APP = 7;
 
 /* ---------- the iPhone app ----------
    The same page runs in Safari and inside the iPhone app. The iPhone app keeps recording while the phone is
@@ -380,7 +380,7 @@ function report() {
   if (lon < w || lon > e || lat < s || lat > n) return say('near', 'Outside the mapped area', (o => o ? `Your map "${o.title}" covers this. Open it from Layers. ` : 'This map has no boundaries here. ')(maps.find(m => m.id !== mapId && lon > m.bbox[0] && lon < m.bbox[2] && lat > m.bbox[1] && lat < m.bbox[3])) + tail);
   if (me.acc > 200) return say('near', 'Position is too rough to check', `Wait for a better fix. ${tail}`);
   const R = rules(), t = Date.now(), all = ground(lon, lat), h = all.inside.filter(a => a.kind === 'heritage'), no = NoGo.nogo(areas, R, lon, lat, t);
-  const l = no.filter(a => a.kind === 'live'), land = no.filter(a => a.kind !== 'live'), also = no.length ? `, and ${[l.length && 'live tenement ' + names(l), land.length && names(land)].filter(Boolean).join(', ')}` : '';
+  const l = no.filter(a => a.kind === 'live'), land = no.filter(a => LAND.includes(a.kind)), also = l.length || land.length ? `, and ${[l.length && 'live tenement ' + names(l), land.length && names(land)].filter(Boolean).join(', ')}` : '';
   if (h.length) return say('heritage', 'Heritage place: do not detect or dig', `${names(h)}${also}. ${tail}`);
   if (l.length) return say('live', 'On live tenement ' + names(l), `${land.length ? `Also ${names(land)}. ` : ''}${tail}`);
   if (land.length) return say('heritage', land.some(a => a.kind === 'alt') ? 'Aboriginal land: ask before you go in' : 'In a park or reserve', `${names(land)}. ${tail}`);
@@ -392,7 +392,7 @@ function report() {
   const next = nr ? `Nearest line is ${fmtD(nr.d)} away, ${what}. ` : 'No other keep-out line within 2 km. ';
   if (p) return say('clear', `On ${p.lic}, inside your 40E permit`, `${permitState(p)}. ${next}${tail}`);
   if (mine.length) return say('clear', 'In an area you marked okay', `${names(all.inside)}. ${next}${tail}`);
-  say('clear', 'No live tenement here', `As of ${pack.asof.replace(/\. Parks[^.]* not part of this check|, and parks are not part of this check/, '')}. ${LAND.filter(k => !pack.sources[k]).length ? 'Parks or Aboriginal land are missing from this map. ' : ''}${next}${tail}`);
+  say('clear', 'No live tenement here', `As of ${pack.asof.replace(/\. Parks[^.]* not part of this check|, and parks are not part of this check/, '')}. ${(m => m.length ? `This map leaves out ${m.join(' and ')}. ` : '')([['her', 'heritage places'], ['park', 'parks'], ['alt', 'Aboriginal land']].filter(([k]) => !pack.sources[k]).map(x => x[1]))}${next}${tail}`);
 }
 setInterval(trip, 5000);
 setInterval(() => { if (me && Date.now() - me.t > 45000) report(); }, 5000);
@@ -457,7 +457,7 @@ function drawMine() {
 /* ---------- ground you are allowed on ----------
    Tenements, parks or Aboriginal land you have marked okay, and Section 40E permits. Both are kept with your finds, so
    they are in the export and stay when the map changes. */
-const NOTE = "While a trail records, it sounds when you walk into a live tenement, a park or Aboriginal land you haven't marked okay. It doesn't sound for heritage places, private land, or while driving. No alert doesn't mean you're allowed to be there.";
+const NOTE = "While a trail records, it sounds when you walk into a live tenement, a park or Aboriginal land you haven't marked okay, or a heritage place. It doesn't sound for private land, or while driving. No alert doesn't mean you're allowed to be there.";
 const NOGO = { live: 'live', park: 'park', alt: 'alt' }, LAND = ['park', 'alt'], KINDNAME = { live: 'live tenement ', heritage: 'heritage place ', park: '', alt: '' };
 const rules = () => ({ on: store.get('alert', true), ok: finds.filter(i => i.type === 'okay').map(i => i.key), permits: finds.filter(i => i.type === 'permit') });
 const blank = { kind: 'other', note: '', grams: null, depth: null, when: '', acc: null };
